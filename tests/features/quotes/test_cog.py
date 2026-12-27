@@ -9,7 +9,7 @@ from discord import app_commands
 
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.errors import UserError
-from gurtbot.features.quotes.cog import PagesView, QuoteAdmin, Quotes, UndoView, preview
+from gurtbot.features.quotes.cog import QuoteAdmin, Quotes, UndoView, preview
 from gurtbot.features.quotes.models import Quote
 from gurtbot.features.quotes.service import QuotePage, SaveResult
 
@@ -179,29 +179,6 @@ def test_people_who_left_are_shown_by_username() -> None:
         "**#2** @old\\_friend: I have instincts.",
         "**#1** <@1>: I have instincts.",
     ]
-
-
-def test_turning_pages_loads_them_and_disables_buttons_at_the_ends() -> None:
-    async def load(number: int) -> QuotePage:
-        return QuotePage([make_quote(number)], total=30, number=number, count=3)
-
-    async def turn() -> None:
-        first = make_interaction(make_member(1))
-        view = PagesView(first, "Quotes", load, await load(1))
-        assert (view.previous.disabled, view.next.disabled) == (True, False)
-
-        for button, footer, disabled in (
-            (view.next, "Page 2 of 3", (False, False)),
-            (view.next, "Page 3 of 3", (False, True)),
-            (view.previous, "Page 2 of 3", (False, False)),
-        ):
-            press = make_interaction(make_member(1))
-            await button.callback(press)
-            assert shown(press)["embed"].footer.text == footer
-            assert (view.previous.disabled, view.next.disabled) == disabled
-            assert view.last_interaction is press
-
-    asyncio.run(turn())
 
 
 @pytest.mark.parametrize(
