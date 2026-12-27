@@ -83,7 +83,7 @@ class QuoteService:
                 existing = await repo.find_by_message(server_id, source.message_id)
                 if existing:
                     return SaveResult(existing, already_saved=True)
-            for quote in await repo.list_by_person(server_id, person_id):
+            for quote in await repo.list_all(server_id):
                 if _wording(quote.text) == _wording(text):
                     return SaveResult(quote, already_saved=True)
 

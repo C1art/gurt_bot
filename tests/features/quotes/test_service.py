@@ -147,17 +147,17 @@ def test_saving_a_message_twice_returns_the_first_quote_without_using_a_save(boo
         ("😂", "😂"),
     ],
 )
-def test_same_wording_from_the_same_person_is_a_duplicate(
-    book: Book, first: str, again: str
-) -> None:
+def test_same_wording_is_a_duplicate_whoever_said_it(book: Book, first: str, again: str) -> None:
     book.set_limits(daily=1)
     book.save(first)
 
     # Neither the limit nor being exempt from it changes this.
     for unlimited in (False, True):
-        result = book.save(again, message=77, unlimited=unlimited)
-        assert result.already_saved
-        assert (result.quote.number, result.quote.text) == (1, first)
+        for person in (KIM, ALEX):
+            result = book.save(again, person=person, message=77, unlimited=unlimited)
+            assert result.already_saved
+            assert (result.quote.number, result.quote.text) == (1, first)
+            assert result.quote.person_id == KIM
 
 
 @pytest.mark.parametrize(
@@ -169,11 +169,10 @@ def test_different_wording_is_not_a_duplicate(book: Book, first: str, other: str
     assert not book.save(other).already_saved
 
 
-def test_same_wording_can_be_saved_for_other_people_and_servers(book: Book) -> None:
-    book.save("hello", person=ALEX)
+def test_same_wording_can_be_saved_in_another_server(book: Book) -> None:
+    book.save("hello")
 
-    assert not book.save("hello", person=KIM).already_saved
-    assert not book.save("hello", person=ALEX, server=2).already_saved
+    assert not book.save("hello", server=2).already_saved
 
 
 def test_simultaneous_saves_respect_the_limit(book: Book) -> None:
