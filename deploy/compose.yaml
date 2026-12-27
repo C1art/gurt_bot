@@ -1,0 +1,45 @@
+name: gurtbot
+
+x-app: &app
+  image: ghcr.io/c1art/gurt_bot:${GURTBOT_VERSION:-latest}
+  depends_on:
+    db:
+      condition: service_healthy
+
+x-database-url: &database-url postgresql+asyncpg://gurtbot:${DB_PASSWORD:?set it in .env}@db:5432/gurtbot
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gurtbot
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set it in .env}
+      POSTGRES_DB: gurtbot
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: the image's first-run setup server only listens on a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "gurtbot", "-d", "gurtbot"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    <<: *app
+    profiles: [migrate]
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: *database-url
+
+  bot:
+    <<: *app
+    restart: unless-stopped
+    # Python shuts down cleanly on SIGINT, but not on Docker's default SIGTERM.
+    stop_signal: SIGINT
+    environment:
+      DATABASE_URL: *database-url
+      DISCORD_TOKEN: ${DISCORD_TOKEN:?set it in .env}
+
+volumes:
+  db-data:
