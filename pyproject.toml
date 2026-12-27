@@ -1,0 +1,35 @@
+[project]
+name = "gurt-bot"
+version = "0.1.0"
+description = "GurtBot is a general-purpose Discord bot for small, close-knit servers: one process of independent feature modules, self-hosted with Docker Compose on an arm64 Raspberry Pi."
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "discord-py>=2.7.1",
+    "python-dotenv>=1.2.5",
+    "sqlalchemy[asyncio]>=2.1.10",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "ASYNC", "DTZ", "T20"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+include = ["gurtbot", "migrations", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["--import-mode=importlib"]
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
