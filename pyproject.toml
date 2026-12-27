@@ -1,6 +1,6 @@
 [project]
 name = "gurt-bot"
-version = "0.1.0"
+version = "0.1.1"
 description = "GurtBot is a general-purpose Discord bot for small, close-knit servers: one process of independent feature modules, self-hosted with Docker Compose on an arm64 Raspberry Pi."
 readme = "README.md"
 requires-python = ">=3.13"
