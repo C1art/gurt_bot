@@ -33,6 +33,10 @@ class QuoteRepo:
         query = select(Quote).where(Quote.server_id == server_id, Quote.message_id == message_id)
         return await self._session.scalar(query)
 
+    async def list_by_person(self, server_id: int, person_id: int) -> Sequence[Quote]:
+        query = select(Quote).where(*_filters(server_id, person_id)).order_by(Quote.number)
+        return (await self._session.scalars(query)).all()
+
     async def find_random(self, server_id: int, person_id: int | None) -> Quote | None:
         query = select(Quote).where(*_filters(server_id, person_id)).order_by(func.random())
         return await self._session.scalar(query.limit(1))

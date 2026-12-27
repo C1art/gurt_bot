@@ -147,7 +147,7 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
         embed = await _look_up_quote(interaction, result.quote)
         if result.already_saved:
             await interaction.edit_original_response(
-                content="That message is already saved.", embed=embed
+                content="That quote is already saved.", embed=embed
             )
         else:
             view = UndoView(interaction, self._service, result.quote)

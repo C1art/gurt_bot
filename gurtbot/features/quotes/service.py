@@ -1,4 +1,5 @@
 import math
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -82,6 +83,9 @@ class QuoteService:
                 existing = await repo.find_by_message(server_id, source.message_id)
                 if existing:
                     return SaveResult(existing, already_saved=True)
+            for quote in await repo.list_by_person(server_id, person_id):
+                if _wording(quote.text) == _wording(text):
+                    return SaveResult(quote, already_saved=True)
 
             # Read after taking the lock, so saves are timed in the order they happen.
             now = self._now()
@@ -185,6 +189,13 @@ class QuoteService:
                 server.usage_reset_at = self._now()
             else:
                 await repo.set_usage_reset(server_id, saver_id, self._now())
+
+
+def _wording(text: str) -> str:
+    """Reduce text to its letters and digits, so quotes that only look different match."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    # Text without any, such as emoji, only matches itself.
+    return "".join(character for character in folded if character.isalnum()) or text
 
 
 async def _check_limits(repo: QuoteRepo, server: QuoteServer, saver_id: int, now: datetime) -> None:
