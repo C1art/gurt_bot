@@ -31,9 +31,17 @@ def test_commands_are_grouped_by_feature(bot: GurtBot) -> None:
 
     assert list(sections)[0] == "General"
     assert "`/help`" in sections["General"]
-    assert "`/ping`: Check that the bot is responding" in sections["General"]
-    assert "`/quote random`: Show a random quote" in sections["Quotes"]
-    assert "**Save quote**: right-click or hold a message" in sections["Quotes"]
+    assert "`/ping`\n-# Check that the bot is responding" in sections["General"]
+    assert "`/quote top`\n-# Show who gets quoted the most" in sections["Quotes"]
+    assert "**Save quote**\n-# Right-click or hold a message" in sections["Quotes"]
+
+
+def test_required_and_optional_fields_are_shown(bot: GurtBot) -> None:
+    sections = fields(build_help(bot, ADMIN))
+
+    assert "`/quote add` `<person>` `<text>`\n" in sections["Quotes"]
+    assert "`/quote random` `[person]`\n" in sections["Quotes"]
+    assert "`/quote-admin limits` `[daily]` `[monthly]`\n" in sections["Quotes (admins)"]
 
 
 def test_every_command_is_listed_for_admins(bot: GurtBot) -> None:
@@ -54,8 +62,8 @@ def test_commands_are_clickable_once_their_ids_are_known(bot: GurtBot) -> None:
 
     sections = fields(build_help(bot, EVERYONE))
 
-    assert "</ping:11>: Check" in sections["General"]
-    assert "</quote add:22>: Save" in sections["Quotes"]
+    assert "</ping:11>\n" in sections["General"]
+    assert "</quote add:22> `<person>`" in sections["Quotes"]
 
 
 def test_help_fits_in_one_embed_and_describes_every_command(bot: GurtBot) -> None:
@@ -69,7 +77,7 @@ def test_help_fits_in_one_embed_and_describes_every_command(bot: GurtBot) -> Non
     assert len(embed.fields) <= 25
     assert all(len(value) <= 1024 for value in fields(embed).values())
     # discord.py's placeholder for a missing description.
-    assert ": …" not in str(fields(embed))
+    assert "-# …" not in str(fields(embed))
 
 
 def test_help_is_private(bot: GurtBot) -> None:

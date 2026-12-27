@@ -34,7 +34,13 @@ def build_help(bot: GurtBot, permissions: discord.Permissions) -> discord.Embed:
         sections.setdefault(_feature_title(command), []).extend(_describe(bot, command))
 
     general = [lines[0] for lines in features.values() if len(lines) == 1]
-    embed = discord.Embed(title="GurtBot commands", color=discord.Color.blurple())
+    embed = discord.Embed(
+        description="Select a command to start using it.", color=discord.Color.blurple()
+    )
+    embed.set_author(
+        name="GurtBot commands", icon_url=bot.user.display_avatar.url if bot.user else None
+    )
+    embed.set_footer(text="<required>  [optional]")
     if general:
         embed.add_field(name=GENERAL, value="\n".join(general), inline=False)
     for title, lines in features.items():
@@ -53,12 +59,21 @@ def _feature_title(command: AnyCommand | app_commands.ContextMenu) -> str:
 def _describe(bot: GurtBot, command: AnyCommand | app_commands.ContextMenu) -> Iterator[str]:
     if isinstance(command, app_commands.ContextMenu):
         target = "message" if command.type is discord.AppCommandType.message else "person"
-        yield f"**{command.name}**: right-click or hold a {target}, then choose Apps"
+        yield _entry(f"**{command.name}**", f"Right-click or hold a {target}, then choose Apps")
         return
     leaves = command.walk_commands() if isinstance(command, app_commands.Group) else [command]
     for leaf in leaves:
         if isinstance(leaf, app_commands.Command):
-            yield f"{_mention(bot, command.name, leaf.qualified_name)}: {leaf.description}"
+            usage = [_mention(bot, command.name, leaf.qualified_name)]
+            usage += [
+                f"`<{option.display_name}>`" if option.required else f"`[{option.display_name}]`"
+                for option in leaf.parameters
+            ]
+            yield _entry(" ".join(usage), leaf.description)
+
+
+def _entry(usage: str, description: str) -> str:
+    return f"{usage}\n-# {description}"
 
 
 def _mention(bot: GurtBot, root_name: str, full_name: str) -> str:
