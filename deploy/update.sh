@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-# Shared with backup.sh, because updating can restart the database.
+# One update at a time, since a manual run can overlap the timer.
 exec 9>/run/gurtbot.lock
 flock 9
 
