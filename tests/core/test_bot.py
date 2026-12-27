@@ -10,10 +10,11 @@ from gurtbot.core import bot as bot_module
 from gurtbot.core.bot import GurtBot
 
 
-def test_no_privileged_intents_are_requested() -> None:
+def test_message_content_is_the_only_privileged_intent_requested() -> None:
     intents = GurtBot().intents
 
-    assert not (intents.members or intents.presences or intents.message_content)
+    assert intents.message_content
+    assert not (intents.members or intents.presences)
 
 
 def test_broken_feature_stops_startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

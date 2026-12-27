@@ -21,12 +21,15 @@ class GurtTree(app_commands.CommandTree["GurtBot"]):
 
 class GurtBot(commands.Bot):
     def __init__(self) -> None:
+        intents = discord.Intents.default()
+        # Must also be turned on in the developer portal, or Discord refuses the connection.
+        intents.message_content = True
         super().__init__(
-            # A prefix is mandatory; this one doesn't need the message content intent.
+            # A prefix is mandatory, even though on_message below disables text commands.
             command_prefix=commands.when_mentioned,
             help_command=None,
             tree_cls=GurtTree,
-            intents=discord.Intents.default(),
+            intents=intents,
             allowed_contexts=app_commands.AppCommandContext(guild=True),
             allowed_installs=app_commands.AppInstallationType(guild=True),
         )

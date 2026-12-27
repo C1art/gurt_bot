@@ -20,6 +20,12 @@ def main() -> int:
     except discord.LoginFailure:
         logger.error("Discord rejected DISCORD_TOKEN. Check that it is your bot's current token.")
         return 1
+    except discord.PrivilegedIntentsRequired:
+        logger.error(
+            "Discord refused the connection. Turn on Message Content Intent on the Bot page of "
+            "your application at https://discord.com/developers/applications."
+        )
+        return 1
     except Exception:
         logger.exception("The bot stopped because of an unexpected error")
         return 1
