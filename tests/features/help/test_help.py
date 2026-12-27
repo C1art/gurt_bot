@@ -4,9 +4,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from discord import app_commands
 
 from gurtbot.core.bot import GurtBot
-from gurtbot.features.help.cog import Help, build_help
+from gurtbot.core.views import Page
+from gurtbot.features.help.cog import Help, HelpView, build_page, build_sections
 
 EVERYONE = discord.Permissions.none()
 ADMIN = discord.Permissions(administrator=True)
@@ -22,74 +24,123 @@ def bot() -> GurtBot:
     return asyncio.run(load())
 
 
-def fields(embed: discord.Embed) -> dict[str | None, str]:
-    return {field.name: field.value or "" for field in embed.fields}
+def pages(bot: GurtBot, permissions: discord.Permissions) -> dict[str, str]:
+    sections = build_sections(bot, permissions)
+    embeds = [build_page(bot, sections, number + 1).embed for number in range(len(sections))]
+    return {embed.title or "": embed.description or "" for embed in embeds}
 
 
-def test_commands_are_grouped_by_feature(bot: GurtBot) -> None:
-    sections = fields(build_help(bot, EVERYONE))
+def make_interaction(bot: GurtBot) -> MagicMock:
+    interaction = MagicMock(client=bot, permissions=ADMIN, edit_original_response=AsyncMock())
+    interaction.response.defer = AsyncMock()
+    return interaction
 
-    assert list(sections)[0] == "General"
-    assert "`/help`" in sections["General"]
-    assert "`/ping`\n-# Check that the bot is responding" in sections["General"]
-    assert "`/quote top`\n-# Show who gets quoted the most" in sections["Quotes"]
-    assert "**Save quote**\n-# Right-click or hold a message" in sections["Quotes"]
+
+def test_each_feature_has_a_page_followed_by_its_admin_page(bot: GurtBot) -> None:
+    found = pages(bot, ADMIN)
+
+    titles = list(found)
+    assert titles[0] == "General"
+    assert titles.index("Quotes (admins)") == titles.index("Quotes") + 1
+    assert "`/ping`\n-# Check that the bot is responding" in found["General"]
+    assert "`/quote top`\n-# Show who gets quoted the most" in found["Quotes"]
+    assert "**Save quote**\n-# Right-click or hold a message" in found["Quotes"]
 
 
 def test_required_and_optional_fields_are_shown(bot: GurtBot) -> None:
-    sections = fields(build_help(bot, ADMIN))
+    found = pages(bot, ADMIN)
 
-    assert "`/quote add` `<person>` `<text>`\n" in sections["Quotes"]
-    assert "`/quote random` `[person]`\n" in sections["Quotes"]
-    assert "`/quote-admin limits` `[daily]` `[monthly]`\n" in sections["Quotes (admins)"]
+    assert "`/quote add` `<person>` `<text>`\n" in found["Quotes"]
+    assert "`/quote random` `[person]`\n" in found["Quotes"]
+    assert "`/quote-admin limits` `[daily]` `[monthly]`\n" in found["Quotes (admins)"]
 
 
-def test_every_command_is_listed_for_admins(bot: GurtBot) -> None:
-    text = "\n".join(fields(build_help(bot, ADMIN)).values())
+def test_every_command_is_listed_once_for_admins(bot: GurtBot) -> None:
+    text = "\n".join(pages(bot, ADMIN).values())
 
     for command in bot.tree.walk_commands():
-        if isinstance(command, discord.app_commands.Command):
-            assert f"`/{command.qualified_name}`" in text
+        if isinstance(command, app_commands.Command):
+            assert text.count(f"`/{command.qualified_name}`") == 1
 
 
 def test_admin_commands_are_only_listed_for_admins(bot: GurtBot) -> None:
-    assert "/quote-admin delete" in fields(build_help(bot, ADMIN))["Quotes (admins)"]
-    assert "quote-admin" not in str(fields(build_help(bot, EVERYONE)))
+    assert "/quote-admin delete" in pages(bot, ADMIN)["Quotes (admins)"]
+    assert "admin" not in str(pages(bot, EVERYONE))
 
 
 def test_commands_are_clickable_once_their_ids_are_known(bot: GurtBot) -> None:
     bot.command_ids = {"ping": 11, "quote": 22}
 
-    sections = fields(build_help(bot, EVERYONE))
+    found = pages(bot, EVERYONE)
 
-    assert "</ping:11>\n" in sections["General"]
-    assert "</quote add:22> `<person>`" in sections["Quotes"]
+    assert "</ping:11>\n" in found["General"]
+    assert "</quote add:22> `<person>`" in found["Quotes"]
 
 
-def test_help_fits_in_one_embed_and_describes_every_command(bot: GurtBot) -> None:
-    """If this fails because of the size, it's time to split the help into pages."""
-    # As long as real IDs, because they count towards Discord's limits.
+def test_large_features_are_split_over_pages() -> None:
+    bot = GurtBot()
+    group = app_commands.Group(name="big", description="Many commands")
+    group.module = "gurtbot.features.big.cog"
+
+    async def callback(interaction: discord.Interaction) -> None: ...
+
+    for number in range(17):
+        group.command(name=f"c{number}", description="Do it")(callback)
+    bot.tree.add_command(group)
+
+    found = pages(bot, EVERYONE)
+
+    assert list(found) == ["Big", "Big, part 2", "Big, part 3"]
+    assert [text.count("/big") for text in found.values()] == [8, 8, 1]
+
+
+def test_help_stays_within_discords_limits_and_describes_every_command(bot: GurtBot) -> None:
+    # As long as real IDs, because they count towards the limits.
     bot.command_ids = {command.name: 10**18 for command in bot.tree.get_commands()}
 
-    embed = build_help(bot, ADMIN)
+    found = pages(bot, ADMIN)
 
-    assert len(embed) <= 6000
-    assert len(embed.fields) <= 25
-    assert all(len(value) <= 1024 for value in fields(embed).values())
+    # The menu that jumps to a page can't have more options.
+    assert len(found) <= 25
+    assert all(len(text) <= 4096 for text in found.values())
     # discord.py's placeholder for a missing description.
-    assert "-# …" not in str(fields(embed))
+    assert "-# …" not in str(found)
 
 
-def test_help_is_private(bot: GurtBot) -> None:
-    send_message = AsyncMock()
-    interaction = MagicMock(client=bot, permissions=EVERYONE)
-    interaction.response.send_message = send_message
+def test_help_is_private_and_opens_on_the_first_page(bot: GurtBot) -> None:
+    interaction = make_interaction(bot)
     cog = Help()
     # Any: the decorated command's callback takes the cog as its first argument.
     callback: Any = cog.help.callback
 
     asyncio.run(callback(cog, interaction))
 
-    send_message.assert_awaited_once()
-    assert send_message.await_args is not None
-    assert send_message.await_args.kwargs["ephemeral"] is True
+    interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    shown = interaction.edit_original_response.await_args.kwargs
+    assert shown["embed"].title == "General"
+    assert isinstance(shown["view"], HelpView)
+
+
+def test_menu_jumps_to_a_page_and_follows_the_buttons(bot: GurtBot) -> None:
+    async def load(number: int) -> Page:
+        return Page(discord.Embed(title=f"Page {number}"), number, count=3)
+
+    def selected(view: HelpView) -> list[str]:
+        return [option.label for option in view.jump.options if option.default]
+
+    async def navigate() -> None:
+        view = HelpView(make_interaction(bot), load, await load(1), ["One", "Two", "Three"])
+        assert selected(view) == ["One"]
+
+        press = make_interaction(bot)
+        # Private, but it's how discord.py records what someone picked.
+        view.jump._values = ["3"]  # pyright: ignore[reportPrivateUsage]
+        await view.jump.callback(press)
+        assert press.edit_original_response.await_args.kwargs["embed"].title == "Page 3"
+        assert selected(view) == ["Three"]
+        assert view.next.disabled
+
+        await view.previous.callback(make_interaction(bot))
+        assert selected(view) == ["Two"]
+
+    asyncio.run(navigate())
