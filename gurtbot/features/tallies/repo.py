@@ -5,7 +5,7 @@ from sqlalchemy import ColumnElement, String, cast, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gurtbot.features.tallies.models import Tally, TallyBump, TallyServer
+from gurtbot.features.tallies.models import Tally, TallyBump, TallyPost, TallyServer
 
 
 class TallyRepo:
@@ -101,6 +101,39 @@ class TallyRepo:
         """Return whether the bump existed."""
         query = delete(TallyBump).where(TallyBump.id == bump_id).returning(TallyBump.id)
         return await self._session.scalar(query) is not None
+
+    async def save_post(
+        self,
+        *,
+        server_id: int,
+        number: int,
+        channel_id: int,
+        message_id: int,
+        used_at: datetime,
+    ) -> None:
+        await self._session.execute(
+            insert(TallyPost)
+            .values(
+                message_id=message_id,
+                channel_id=channel_id,
+                server_id=server_id,
+                tally_number=number,
+                used_at=used_at,
+            )
+            .on_conflict_do_update(index_elements=[TallyPost.message_id], set_={"used_at": used_at})
+        )
+
+    async def list_posts(self, server_id: int, number: int) -> Sequence[TallyPost]:
+        """Return the messages showing a tally, most recently used first."""
+        query = (
+            select(TallyPost)
+            .where(TallyPost.server_id == server_id, TallyPost.tally_number == number)
+            .order_by(TallyPost.used_at.desc(), TallyPost.message_id.desc())
+        )
+        return (await self._session.scalars(query)).all()
+
+    async def delete_posts(self, message_ids: Sequence[int]) -> None:
+        await self._session.execute(delete(TallyPost).where(TallyPost.message_id.in_(message_ids)))
 
 
 def _filters(server_id: int, text: str | None) -> list[ColumnElement[bool]]:

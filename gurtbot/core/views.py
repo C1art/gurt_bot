@@ -58,16 +58,19 @@ class DeleteView(TemporaryView):
 
     @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, _: discord.ui.Button[Self]) -> None:
+        # Deleting can take longer than the 3 seconds Discord allows for a reply.
+        await interaction.response.defer()
         await self._delete()
         await self._finish(interaction, "was deleted")
 
     @discord.ui.button(label="Cancel")
     async def cancel(self, interaction: discord.Interaction, _: discord.ui.Button[Self]) -> None:
+        await interaction.response.defer()
         await self._finish(interaction, "was kept")
 
     async def _finish(self, interaction: discord.Interaction, outcome: str) -> None:
         self.stop()
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             content=f"{self._subject} {outcome}.", embed=None, view=None
         )
 

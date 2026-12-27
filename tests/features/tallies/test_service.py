@@ -331,6 +331,40 @@ def test_pages_stop_at_the_last_one(board: Board) -> None:
     assert (len(page.tallies), page.total, page.number, page.count) == (2, 12, 2, 2)
 
 
+def test_most_recently_used_posts_are_remembered(board: Board) -> None:
+    board.create()
+    board.create("another")
+
+    def track(message: int, number: int = 1) -> None:
+        board.wait(seconds=1)
+        board.run(
+            board.service.track_post(
+                server_id=SERVER, number=number, channel_id=7, message_id=message
+            )
+        )
+
+    def tracked(number: int = 1) -> list[int]:
+        posts = board.run(board.service.get_posts(SERVER, number))
+        return [post.message_id for post in posts]
+
+    for message in (101, 102, 103, 104, 105):
+        track(message)
+    track(201, number=2)
+    track(101)
+    track(106)
+    assert tracked() == [106, 101, 105, 104, 103]
+    assert tracked(2) == [201]
+
+    board.run(board.service.forget_post(101))
+    assert tracked() == [106, 105, 104, 103]
+
+    board.run(board.service.delete(SERVER, 1))
+    assert tracked() == []
+    # Someone can delete a tally while it's being posted.
+    track(107)
+    assert tracked() == []
+
+
 def test_other_servers_never_see_the_tally(board: Board) -> None:
     board.create()
     service = board.service
@@ -346,6 +380,7 @@ def test_other_servers_never_see_the_tally(board: Board) -> None:
 
     async def try_all() -> None:
         assert not await service.suggest(2, "", 25)
+        assert not await service.get_posts(2, 1)
         for look_up in lookups:
             with pytest.raises(UserError):
                 await look_up()

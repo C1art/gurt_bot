@@ -12,13 +12,14 @@ from gurtbot.core.errors import UserError
 from gurtbot.features.tallies.cog import (
     BumpButton,
     ConfirmBumpView,
+    Origin,
     Tallies,
     TallyAdmin,
     UndoBumpView,
     suggest_tallies,
     tally_embed,
 )
-from gurtbot.features.tallies.models import Tally, TallyBump
+from gurtbot.features.tallies.models import Tally, TallyBump, TallyPost
 from gurtbot.features.tallies.service import Bumped, NeedsConfirmation, TallyDetails
 
 NOW = datetime(2026, 3, 12, tzinfo=UTC)
@@ -32,6 +33,14 @@ def make_details(count: int = 14, *, bumped: bool = True) -> TallyDetails:
     return TallyDetails(tally, bump if bumped else None)
 
 
+ORIGIN_ID = 100
+OTHER_ID = 200
+
+
+def make_post(message_id: int) -> TallyPost:
+    return TallyPost(message_id=message_id, channel_id=5, server_id=10, tally_number=8, used_at=NOW)
+
+
 BUMPED = Bumped(make_details(), bump_id=5)
 NEEDS_CONFIRMATION = NeedsConfirmation(
     TallyBump(id=4, server_id=10, tally_number=8, person_id=3, bumped_at=NOW)
@@ -43,20 +52,30 @@ def make_service(bump_result: object = BUMPED) -> MagicMock:
         resolve=AsyncMock(return_value=8),
         bump=AsyncMock(return_value=bump_result),
         undo=AsyncMock(return_value=make_details(13)),
+        get=AsyncMock(return_value=make_details()),
+        set_count=AsyncMock(return_value=make_details(2)),
+        rename=AsyncMock(return_value=make_details()),
+        delete=AsyncMock(),
+        track_post=AsyncMock(),
+        forget_post=AsyncMock(),
+        get_posts=AsyncMock(return_value=[make_post(ORIGIN_ID), make_post(OTHER_ID)]),
     )
 
 
 def make_interaction(service: MagicMock | None = None, *, admin: bool = False) -> MagicMock:
-    interaction = MagicMock(guild_id=10, edit_original_response=AsyncMock())
+    interaction = MagicMock(guild_id=10, channel_id=5, edit_original_response=AsyncMock())
     interaction.user.id = 2
     interaction.permissions = discord.Permissions(administrator=admin)
     interaction.response.defer = AsyncMock()
-    interaction.response.send_message = AsyncMock()
+    interaction.message.id = ORIGIN_ID
+    interaction.response.send_message = AsyncMock(return_value=MagicMock(message_id=ORIGIN_ID))
     interaction.response.edit_message = AsyncMock()
     interaction.response.is_done.return_value = False
-    interaction.followup.send = AsyncMock(return_value=MagicMock(edit=AsyncMock()))
+    interaction.followup.send = AsyncMock(return_value=MagicMock(id=ORIGIN_ID, edit=AsyncMock()))
+    interaction.client = MagicMock(spec=GurtBot)
+    channel = interaction.client.get_partial_messageable.return_value
+    channel.get_partial_message.return_value.edit = AsyncMock()
     if service:
-        interaction.client = MagicMock(spec=GurtBot)
         interaction.client.get_cog.return_value = Tallies(MagicMock(), service)
     return interaction
 
@@ -108,7 +127,9 @@ def test_only_admins_skip_the_cooldown_however_they_add(admin: bool) -> None:
     asyncio.run(BumpButton(8).callback(press))
 
     async def confirm() -> None:
-        view = ConfirmBumpView(make_interaction(), service, 8, edit_post=AsyncMock())
+        view = ConfirmBumpView(
+            make_interaction(), service, 8, origin=Origin(ORIGIN_ID, AsyncMock())
+        )
         await view.confirm.callback(press)
 
     asyncio.run(confirm())
@@ -154,6 +175,8 @@ def test_button_from_before_a_restart_still_works() -> None:
         assert isinstance(cog, Tallies)
         bump = AsyncMock(return_value=BUMPED)
         cog.service.bump = bump
+        cog.service.track_post = AsyncMock()
+        cog.service.get_posts = AsyncMock(return_value=[])
 
         press = make_interaction()
         press.client = bot
@@ -181,7 +204,10 @@ def test_confirming_counts_and_shows_the_result(from_button: bool) -> None:
 
     async def confirm() -> None:
         view = ConfirmBumpView(
-            make_interaction(), service, 8, edit_post=edit_post if from_button else None
+            make_interaction(),
+            service,
+            8,
+            origin=Origin(ORIGIN_ID, edit_post) if from_button else None,
         )
         await view.confirm.callback(press)
 
@@ -201,7 +227,9 @@ def test_undo_updates_the_public_message(post_deleted: bool) -> None:
     edit_post = AsyncMock(side_effect=gone)
 
     async def undo() -> None:
-        await UndoBumpView(make_interaction(), service, BUMPED, edit_post).undo.callback(press)
+        await UndoBumpView(
+            make_interaction(), service, BUMPED, Origin(ORIGIN_ID, edit_post)
+        ).undo.callback(press)
 
     asyncio.run(undo())
 
@@ -214,7 +242,7 @@ def test_expired_undo_is_removed_from_the_note_not_the_tally() -> None:
     note = MagicMock(edit=AsyncMock())
 
     async def expire() -> None:
-        view = UndoBumpView(source, make_service(), BUMPED, AsyncMock())
+        view = UndoBumpView(source, make_service(), BUMPED, Origin(ORIGIN_ID, AsyncMock()))
         view.note = note
         await view.on_timeout()
 
@@ -222,6 +250,102 @@ def test_expired_undo_is_removed_from_the_note_not_the_tally() -> None:
 
     note.edit.assert_awaited_once_with(view=None)
     source.edit_original_response.assert_not_awaited()
+
+
+def updated_posts(interaction: MagicMock) -> list[int]:
+    channel = interaction.client.get_partial_messageable.return_value
+    return [call.args[0] for call in channel.get_partial_message.call_args_list]
+
+
+def edit_of(interaction: MagicMock) -> AsyncMock:
+    channel = interaction.client.get_partial_messageable.return_value
+    return channel.get_partial_message.return_value.edit
+
+
+def test_counting_updates_the_other_messages_showing_the_tally() -> None:
+    service = make_service()
+    command = make_interaction()
+    press = make_interaction(service)
+    confirm = make_interaction()
+    undo = make_interaction()
+    origin = Origin(ORIGIN_ID, AsyncMock())
+
+    run_bump(service, command)
+    asyncio.run(BumpButton(8).callback(press))
+
+    async def use_notes() -> None:
+        await ConfirmBumpView(press, service, 8, origin).confirm.callback(confirm)
+        await UndoBumpView(press, service, BUMPED, origin).undo.callback(undo)
+
+    asyncio.run(use_notes())
+
+    for interaction in (command, press, confirm, undo):
+        assert updated_posts(interaction) == [OTHER_ID]
+
+
+@pytest.mark.parametrize("name", ["set", "rename"])
+def test_admin_changes_update_every_message_showing_the_tally(name: str) -> None:
+    service = make_service()
+    interaction = make_interaction(admin=True)
+    cog = TallyAdmin(service)
+    # Any: the decorated commands' callbacks take the cog as their first argument.
+    set_count: Any = cog.set_count.callback
+    rename: Any = cog.rename.callback
+
+    if name == "set":
+        asyncio.run(set_count(cog, interaction, "8", 2))
+        assert "2 times" in sent(edit_of(interaction))["embed"].description
+    else:
+        asyncio.run(rename(cog, interaction, "8", "new"))
+
+    assert updated_posts(interaction) == [ORIGIN_ID, OTHER_ID]
+
+
+def test_deleting_a_tally_marks_its_messages_and_removes_the_button() -> None:
+    service = make_service()
+    interaction = make_interaction(admin=True)
+    cog = TallyAdmin(service)
+    callback: Any = cog.delete.callback
+
+    async def delete() -> None:
+        await callback(cog, interaction, "8")
+        service.delete.assert_not_awaited()
+        view = sent(interaction.response.send_message)["view"]
+        await view.confirm.callback(make_interaction())
+
+    asyncio.run(delete())
+
+    service.delete.assert_awaited_once_with(10, 8)
+    assert updated_posts(interaction) == [ORIGIN_ID, OTHER_ID]
+    changes = sent(edit_of(interaction))
+    assert changes["embed"].description == "This tally was deleted."
+    assert changes["view"] is None
+
+
+@pytest.mark.parametrize(("error", "status"), [(discord.NotFound, 404), (discord.Forbidden, 403)])
+def test_messages_that_cannot_be_updated_do_not_fail_the_command(
+    error: type[discord.HTTPException], status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = make_service()
+    interaction = make_interaction(admin=True)
+    edit_of(interaction).side_effect = error(MagicMock(status=status), "Missing")
+    cog = TallyAdmin(service)
+    callback: Any = cog.set_count.callback
+
+    asyncio.run(callback(cog, interaction, "8", 2))
+
+    assert service.forget_post.await_count == (2 if status == 404 else 0)
+    assert ("Could not update a tally's message" in caplog.text) is (status == 403)
+
+
+def test_posted_and_pressed_messages_are_remembered() -> None:
+    service = make_service()
+
+    run_bump(service, make_interaction())
+    asyncio.run(BumpButton(8).callback(make_interaction(service)))
+
+    expected = {"server_id": 10, "number": 8, "channel_id": 5, "message_id": ORIGIN_ID}
+    assert [call.kwargs for call in service.track_post.await_args_list] == [expected] * 2
 
 
 def test_suggestions_show_names_and_counts_and_submit_the_number() -> None:

@@ -41,6 +41,26 @@ class TallyBump(Base):
     bumped_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class TallyPost(Base):
+    """A public message that shows a tally and is updated when the tally changes."""
+
+    __tablename__ = "tally_posts"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["server_id", "tally_number"],
+            ["tallies.server_id", "tallies.number"],
+            ondelete="CASCADE",
+        ),
+        Index("ix_tally_posts_server_id_tally_number", "server_id", "tally_number"),
+    )
+
+    message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    channel_id: Mapped[int] = mapped_column(BigInteger)
+    server_id: Mapped[int] = mapped_column(BigInteger)
+    tally_number: Mapped[int]
+    used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class TallyServer(Base):
     __tablename__ = "tally_servers"
 

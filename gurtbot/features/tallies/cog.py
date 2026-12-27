@@ -1,7 +1,9 @@
+import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable
-from typing import Self
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from typing import Any, Self
 
 import discord
 from discord import app_commands
@@ -10,6 +12,7 @@ from discord.ext import commands
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.errors import handle_interaction_error
 from gurtbot.core.views import DeleteView, Page, TemporaryView, show_pages
+from gurtbot.features.tallies.models import TallyPost
 from gurtbot.features.tallies.service import (
     MAX_NAME_LENGTH,
     Bumped,
@@ -28,8 +31,16 @@ TallyName = app_commands.Range[str, 1, MAX_NAME_LENGTH]
 Count = app_commands.Range[int, 0, 1_000_000]
 CooldownMinutes = app_commands.Range[int, 0, 24 * 60]
 
-# Edits the public message that shows a tally.
-type EditPost = Callable[..., Awaitable[object]]
+
+@dataclass(frozen=True)
+class Origin:
+    """The public message someone is counting on.
+
+    It's edited through their interaction, which works even in channels the bot can't see.
+    """
+
+    message_id: int
+    edit: Callable[..., Awaitable[object]]
 
 
 async def suggest_tallies(
@@ -71,7 +82,7 @@ class Tallies(commands.GroupCog, name="tally", description="Count how often thin
             start=start,
             unlimited=interaction.permissions.administrator,
         )
-        await _post(interaction, details)
+        await _post(interaction, self.service, details)
 
     @app_commands.command(description="Add one to a tally")
     @app_commands.describe(tally="Its name or number")
@@ -86,11 +97,12 @@ class Tallies(commands.GroupCog, name="tally", description="Count how often thin
             unlimited=interaction.permissions.administrator,
         )
         if isinstance(result, NeedsConfirmation):
-            view = ConfirmBumpView(interaction, self.service, number, edit_post=None)
+            view = ConfirmBumpView(interaction, self.service, number, origin=None)
             await interaction.response.send_message(_ask(result), view=view, ephemeral=True)
             return
-        await _post(interaction, result.details)
-        await _offer_undo(interaction, self.service, result, interaction.edit_original_response)
+        origin = await _post(interaction, self.service, result.details)
+        await _offer_undo(interaction, self.service, result, origin)
+        await _update_posts(interaction.client, self.service, result.details, origin)
 
     @app_commands.command(description="Show a tally with a button to add to it")
     @app_commands.describe(tally="Its name or number")
@@ -98,7 +110,7 @@ class Tallies(commands.GroupCog, name="tally", description="Count how often thin
     async def show(self, interaction: discord.Interaction[GurtBot], tally: str) -> None:
         server_id = _server_id(interaction)
         number = await self.service.resolve(server_id, tally)
-        await _post(interaction, await self.service.get(server_id, number))
+        await _post(interaction, self.service, await self.service.get(server_id, number))
 
     @app_commands.command(name="list", description="Browse or search all tallies, highest first")
     @app_commands.describe(search="Only tallies containing this text")
@@ -150,6 +162,7 @@ class TallyAdmin(commands.GroupCog, name="tally-admin", description="Manage this
         await interaction.response.send_message(
             "Tally renamed.", embed=tally_embed(details), ephemeral=True
         )
+        await _update_posts(interaction.client, self._service, details)
 
     @app_commands.command(name="set", description="Correct a tally's count")
     @app_commands.describe(tally="Its name or number", count="The right count")
@@ -163,6 +176,7 @@ class TallyAdmin(commands.GroupCog, name="tally-admin", description="Manage this
         await interaction.response.send_message(
             "Count corrected.", embed=tally_embed(details), ephemeral=True
         )
+        await _update_posts(interaction.client, self._service, details)
 
     @app_commands.command(description="Permanently delete a tally")
     @app_commands.describe(tally="Its name or number")
@@ -171,12 +185,18 @@ class TallyAdmin(commands.GroupCog, name="tally-admin", description="Manage this
         server_id = _server_id(interaction)
         number = await self._service.resolve(server_id, tally)
         details = await self._service.get(server_id, number)
+
+        async def delete() -> None:
+            posts = await self._service.get_posts(server_id, number)
+            await self._service.delete(server_id, number)
+            embed = tally_embed(details)
+            embed.description = "This tally was deleted."
+            await _edit_posts(interaction.client, self._service, posts, embed=embed, view=None)
+
         await interaction.response.send_message(
             "Permanently delete this tally?",
             embed=tally_embed(details),
-            view=DeleteView(
-                interaction, f"Tally #{number}", lambda: self._service.delete(server_id, number)
-            ),
+            view=DeleteView(interaction, f"Tally #{number}", delete),
             ephemeral=True,
         )
 
@@ -233,6 +253,8 @@ class BumpButton(
             await handle_interaction_error(interaction, error)
 
     async def _bump(self, interaction: discord.Interaction[discord.Client]) -> None:
+        if interaction.message is None:
+            raise RuntimeError("The +1 button was pressed without a message")
         service = _get_service(interaction.client)
         await interaction.response.defer()
         result = await service.bump(
@@ -241,15 +263,17 @@ class BumpButton(
             person_id=interaction.user.id,
             unlimited=interaction.permissions.administrator,
         )
-        edit_post = interaction.edit_original_response
+        origin = Origin(interaction.message.id, interaction.edit_original_response)
+        await _track(interaction, service, self._number, origin)
         if isinstance(result, NeedsConfirmation):
-            view = ConfirmBumpView(interaction, service, self._number, edit_post=edit_post)
+            view = ConfirmBumpView(interaction, service, self._number, origin=origin)
             view.note = await interaction.followup.send(
                 _ask(result), view=view, ephemeral=True, wait=True
             )
             return
-        await _refresh(edit_post, result.details)
-        await _offer_undo(interaction, service, result, edit_post)
+        await _edit_origin(origin, result.details)
+        await _offer_undo(interaction, service, result, origin)
+        await _update_posts(interaction.client, service, result.details, origin)
 
 
 class NoteView(TemporaryView):
@@ -271,13 +295,13 @@ class ConfirmBumpView(NoteView):
         interaction: discord.Interaction[discord.Client],
         service: TallyService,
         number: int,
-        edit_post: EditPost | None,
+        origin: Origin | None,
     ) -> None:
-        """Without edit_post, there's no public message yet and confirming sends one."""
+        """Without an origin, there's no public message yet and confirming sends one."""
         super().__init__(interaction, timeout=NOTE_TIMEOUT)
         self._service = service
         self._number = number
-        self._edit_post = edit_post
+        self._origin = origin
 
     @discord.ui.button(label="Count another")
     async def confirm(self, interaction: discord.Interaction, _: discord.ui.Button[Self]) -> None:
@@ -293,16 +317,18 @@ class ConfirmBumpView(NoteView):
         self.stop()
         await interaction.response.defer()
 
-        edit_post = self._edit_post
-        if edit_post:
-            await _refresh(edit_post, result.details)
+        origin = self._origin
+        if origin:
+            await _edit_origin(origin, result.details)
         else:
             post = await interaction.followup.send(
                 embed=tally_embed(result.details), view=_tally_view(self._number), wait=True
             )
-            edit_post = post.edit
-        undo = UndoBumpView(interaction, self._service, result, edit_post)
+            origin = Origin(post.id, post.edit)
+            await _track(interaction, self._service, self._number, origin)
+        undo = UndoBumpView(interaction, self._service, result, origin)
         await interaction.edit_original_response(content="Added one.", view=undo)
+        await _update_posts(interaction.client, self._service, result.details, origin)
 
 
 class UndoBumpView(NoteView):
@@ -311,12 +337,12 @@ class UndoBumpView(NoteView):
         interaction: discord.Interaction[discord.Client],
         service: TallyService,
         bumped: Bumped,
-        edit_post: EditPost,
+        origin: Origin,
     ) -> None:
         super().__init__(interaction, timeout=NOTE_TIMEOUT)
         self._service = service
         self._bumped = bumped
-        self._edit_post = edit_post
+        self._origin = origin
 
     @discord.ui.button(label="Undo")
     async def undo(self, interaction: discord.Interaction, _: discord.ui.Button[Self]) -> None:
@@ -324,29 +350,88 @@ class UndoBumpView(NoteView):
         details = await self._service.undo(_server_id(interaction), number, self._bumped.bump_id)
         self.stop()
         await interaction.response.edit_message(content="Undone.", view=None)
-        await _refresh(self._edit_post, details)
+        await _edit_origin(self._origin, details)
+        await _update_posts(interaction.client, self._service, details, self._origin)
 
 
-async def _post(interaction: discord.Interaction[GurtBot], details: TallyDetails) -> None:
-    await interaction.response.send_message(
-        embed=tally_embed(details), view=_tally_view(details.tally.number)
+async def _post(
+    interaction: discord.Interaction[GurtBot], service: TallyService, details: TallyDetails
+) -> Origin:
+    number = details.tally.number
+    response = await interaction.response.send_message(
+        embed=tally_embed(details), view=_tally_view(number)
+    )
+    if response.message_id is None:
+        raise RuntimeError("Discord didn't return the ID of the message showing the tally")
+    origin = Origin(response.message_id, interaction.edit_original_response)
+    await _track(interaction, service, number, origin)
+    return origin
+
+
+async def _track(
+    interaction: discord.Interaction[GurtBot] | discord.Interaction[discord.Client],
+    service: TallyService,
+    number: int,
+    origin: Origin,
+) -> None:
+    if interaction.channel_id is None:
+        raise RuntimeError("A tally was shown outside a channel")
+    await service.track_post(
+        server_id=_server_id(interaction),
+        number=number,
+        channel_id=interaction.channel_id,
+        message_id=origin.message_id,
     )
 
 
-async def _refresh(edit_post: EditPost, details: TallyDetails) -> None:
+async def _edit_origin(origin: Origin, details: TallyDetails) -> None:
     try:
-        await edit_post(embed=tally_embed(details))
+        await origin.edit(embed=tally_embed(details))
     except discord.NotFound:
         logger.info("The message showing tally %d was deleted", details.tally.number)
+
+
+async def _update_posts(
+    bot: discord.Client,
+    service: TallyService,
+    details: TallyDetails,
+    origin: Origin | None = None,
+) -> None:
+    """Show a tally's new state on its messages, except the origin, which is already current."""
+    posts = await service.get_posts(details.tally.server_id, details.tally.number)
+    others = [post for post in posts if origin is None or post.message_id != origin.message_id]
+    await _edit_posts(bot, service, others, embed=tally_embed(details))
+
+
+# Any: passes the new embed and buttons on to discord.py.
+async def _edit_posts(
+    bot: discord.Client, service: TallyService, posts: Sequence[TallyPost], **changes: Any
+) -> None:
+    async def edit(post: TallyPost) -> None:
+        channel = bot.get_partial_messageable(post.channel_id, guild_id=post.server_id)
+        try:
+            await channel.get_partial_message(post.message_id).edit(**changes)
+        except discord.NotFound:
+            await service.forget_post(post.message_id)
+        except discord.HTTPException as error:
+            # The change itself worked, so this isn't worth an error for the person who made it.
+            logger.warning(
+                "Could not update a tally's message: server=%s channel=%s: %s",
+                post.server_id,
+                post.channel_id,
+                error,
+            )
+
+    await asyncio.gather(*(edit(post) for post in posts))
 
 
 async def _offer_undo(
     interaction: discord.Interaction[GurtBot] | discord.Interaction[discord.Client],
     service: TallyService,
     bumped: Bumped,
-    edit_post: EditPost,
+    origin: Origin,
 ) -> None:
-    view = UndoBumpView(interaction, service, bumped, edit_post)
+    view = UndoBumpView(interaction, service, bumped, origin)
     view.note = await interaction.followup.send("Added one.", view=view, ephemeral=True, wait=True)
 
 

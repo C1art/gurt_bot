@@ -6,13 +6,15 @@ from datetime import UTC, datetime, timedelta
 
 from gurtbot.core.database import Sessions
 from gurtbot.core.errors import UserError
-from gurtbot.features.tallies.models import Tally, TallyBump
+from gurtbot.features.tallies.models import Tally, TallyBump, TallyPost
 from gurtbot.features.tallies.repo import TallyRepo
 
 MAX_NAME_LENGTH = 80
 MAX_NUMBER = 2_147_483_647
 PAGE_SIZE = 10
 NEW_TALLIES_PER_DAY = 5
+# Every change edits all of these messages, and Discord limits how fast that can go.
+MAX_POSTS = 5
 DAY = timedelta(days=1)
 DEFAULT_COOLDOWN_MINUTES = 5
 # Two people adding to a tally this close together probably saw the same thing.
@@ -202,6 +204,32 @@ class TallyService:
         async with self._sessions.begin() as session:
             if not await TallyRepo(session).delete(server_id, number):
                 raise _no_such_tally(number)
+
+    async def track_post(
+        self, *, server_id: int, number: int, channel_id: int, message_id: int
+    ) -> None:
+        """Remember a message that shows a tally, and forget the least recently used ones."""
+        async with self._sessions.begin() as session:
+            repo = TallyRepo(session)
+            if await repo.lock(server_id, number) is None:
+                return
+            await repo.save_post(
+                server_id=server_id,
+                number=number,
+                channel_id=channel_id,
+                message_id=message_id,
+                used_at=self._now(),
+            )
+            posts = await repo.list_posts(server_id, number)
+            await repo.delete_posts([post.message_id for post in posts[MAX_POSTS:]])
+
+    async def get_posts(self, server_id: int, number: int) -> Sequence[TallyPost]:
+        async with self._sessions() as session:
+            return await TallyRepo(session).list_posts(server_id, number)
+
+    async def forget_post(self, message_id: int) -> None:
+        async with self._sessions.begin() as session:
+            await TallyRepo(session).delete_posts([message_id])
 
     async def get_cooldown_minutes(self, server_id: int) -> int:
         async with self._sessions() as session:

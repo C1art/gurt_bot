@@ -85,8 +85,7 @@ def test_pages_are_private_and_only_have_buttons_if_there_are_several(count: int
 @pytest.mark.parametrize(("choice", "deletions"), [("Delete", 1), ("Cancel", 0)])
 def test_deleting_needs_confirmation(choice: str, deletions: int) -> None:
     delete = AsyncMock()
-    press = MagicMock()
-    press.response.edit_message = AsyncMock()
+    press = make_interaction()
 
     async def choose() -> None:
         view = DeleteView(MagicMock(), "Quote #4", delete)
@@ -98,4 +97,4 @@ def test_deleting_needs_confirmation(choice: str, deletions: int) -> None:
 
     assert delete.await_count == deletions
     outcome = "Quote #4 was deleted." if deletions else "Quote #4 was kept."
-    press.response.edit_message.assert_awaited_once_with(content=outcome, embed=None, view=None)
+    press.edit_original_response.assert_awaited_once_with(content=outcome, embed=None, view=None)
