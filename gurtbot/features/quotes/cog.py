@@ -1,6 +1,6 @@
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Self
 
@@ -10,7 +10,7 @@ from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.errors import UserError
-from gurtbot.core.views import TemporaryView
+from gurtbot.core.views import DeleteView, Page, TemporaryView, show_pages
 from gurtbot.features.quotes.models import Quote
 from gurtbot.features.quotes.service import (
     MAX_TEXT_LENGTH,
@@ -21,8 +21,7 @@ from gurtbot.features.quotes.service import (
     SourceMessage,
 )
 
-LIST_TIMEOUT = 5 * 60
-CONFIRM_TIMEOUT = 60
+UNDO_TIMEOUT = 60
 PREVIEW_LENGTH = 80
 
 # The upper bound is the largest number the database column holds.
@@ -120,10 +119,11 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
         server_id = _server(interaction).id
         person_id = person.id if person else None
 
-        async def load(number: int) -> QuotePage:
-            return await self._service.get_page(server_id, number, person_id=person_id)
+        async def load(number: int) -> Page:
+            page = await self._service.get_page(server_id, number, person_id=person_id)
+            return await _format_page(interaction, "Quotes", page)
 
-        await _show_pages(interaction, "Quotes", load)
+        await show_pages(interaction, load)
 
     @app_commands.command(description="Find quotes containing a word or phrase")
     @app_commands.describe(text="The text to look for")
@@ -134,10 +134,11 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
     ) -> None:
         server_id = _server(interaction).id
 
-        async def load(number: int) -> QuotePage:
-            return await self._service.get_page(server_id, number, text=text)
+        async def load(number: int) -> Page:
+            page = await self._service.get_page(server_id, number, text=text)
+            return await _format_page(interaction, "Matching quotes", page)
 
-        await _show_pages(interaction, "Matching quotes", load)
+        await show_pages(interaction, load)
 
     async def _show_saved(
         self, interaction: discord.Interaction[GurtBot], result: SaveResult
@@ -206,12 +207,15 @@ class QuoteAdmin(commands.GroupCog, name="quote-admin", description="Manage this
     @app_commands.command(description="Permanently delete a quote")
     @app_commands.describe(number="The quote's number")
     async def delete(self, interaction: discord.Interaction[GurtBot], number: QuoteNumber) -> None:
-        quote = await self._service.get(_server(interaction).id, number)
+        server_id = _server(interaction).id
+        quote = await self._service.get(server_id, number)
         await interaction.response.defer(ephemeral=True)
         await interaction.edit_original_response(
             content="Permanently delete this quote?",
             embed=await _look_up_quote(interaction, quote),
-            view=DeleteView(interaction, self._service, quote),
+            view=DeleteView(
+                interaction, f"Quote #{number}", lambda: self._service.delete(server_id, number)
+            ),
         )
 
 
@@ -219,7 +223,7 @@ class UndoView(TemporaryView):
     def __init__(
         self, interaction: discord.Interaction[GurtBot], service: QuoteService, quote: Quote
     ) -> None:
-        super().__init__(interaction, timeout=CONFIRM_TIMEOUT)
+        super().__init__(interaction, timeout=UNDO_TIMEOUT)
         self._service = service
         self._quote = quote
 
@@ -237,94 +241,17 @@ class UndoView(TemporaryView):
         )
 
 
-class DeleteView(TemporaryView):
-    def __init__(
-        self, interaction: discord.Interaction[GurtBot], service: QuoteService, quote: Quote
-    ) -> None:
-        super().__init__(interaction, timeout=CONFIRM_TIMEOUT)
-        self._service = service
-        self._quote = quote
-
-    @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger)
-    async def confirm(self, interaction: discord.Interaction, _: discord.ui.Button[Self]) -> None:
-        await self._service.delete(self._quote.server_id, self._quote.number)
-        self.stop()
-        await interaction.response.edit_message(
-            content=f"Quote #{self._quote.number} was deleted.", embed=None, view=None
-        )
-
-    @discord.ui.button(label="Cancel")
-    async def cancel(self, interaction: discord.Interaction, _: discord.ui.Button[Self]) -> None:
-        self.stop()
-        await interaction.response.edit_message(
-            content=f"Quote #{self._quote.number} was kept.", embed=None, view=None
-        )
-
-
-class PagesView(TemporaryView):
-    def __init__(
-        self,
-        interaction: discord.Interaction[GurtBot],
-        title: str,
-        load: Callable[[int], Awaitable[QuotePage]],
-        page: QuotePage,
-    ) -> None:
-        super().__init__(interaction, timeout=LIST_TIMEOUT)
-        self._title = title
-        self._load = load
-        self._set_page(page)
-
-    def _set_page(self, page: QuotePage) -> None:
-        self._page = page
-        self.previous.disabled = page.number == 1
-        self.next.disabled = page.number == page.count
-
-    async def _turn_to(self, interaction: discord.Interaction[GurtBot], number: int) -> None:
-        await interaction.response.defer()
-        self._set_page(await self._load(number))
-        await self.display(interaction)
-
-    async def display(self, interaction: discord.Interaction[GurtBot]) -> None:
-        embed = await _page_embed(interaction, self._title, self._page)
-        await interaction.edit_original_response(embed=embed, view=self)
-        self.last_interaction = interaction
-
-    @discord.ui.button(label="Previous")
-    async def previous(
-        self, interaction: discord.Interaction[GurtBot], _: discord.ui.Button[Self]
-    ) -> None:
-        await self._turn_to(interaction, self._page.number - 1)
-
-    @discord.ui.button(label="Next")
-    async def next(
-        self, interaction: discord.Interaction[GurtBot], _: discord.ui.Button[Self]
-    ) -> None:
-        await self._turn_to(interaction, self._page.number + 1)
-
-
-async def _show_pages(
-    interaction: discord.Interaction[GurtBot],
-    title: str,
-    load: Callable[[int], Awaitable[QuotePage]],
-) -> None:
-    page = await load(1)
-    await interaction.response.defer(ephemeral=True)
-    if page.count > 1:
-        await PagesView(interaction, title, load, page).display(interaction)
-    else:
-        await interaction.edit_original_response(embed=await _page_embed(interaction, title, page))
-
-
-async def _page_embed(
+async def _format_page(
     interaction: discord.Interaction[GurtBot], title: str, page: QuotePage
-) -> discord.Embed:
+) -> Page:
     people = await _look_up_people(interaction, (quote.person_id for quote in page.quotes))
     lines = [
         f"**#{quote.number}** {people[quote.person_id].label}: {preview(quote.text)}"
         for quote in page.quotes
     ]
     embed = _embed(f"{title} ({page.total})", "\n".join(lines))
-    return embed.set_footer(text=f"Page {page.number} of {page.count}")
+    embed.set_footer(text=f"Page {page.number} of {page.count}")
+    return Page(embed, page.number, page.count)
 
 
 async def _look_up_quote(interaction: discord.Interaction[GurtBot], quote: Quote) -> discord.Embed:
