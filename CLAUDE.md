@@ -40,6 +40,7 @@ deploy/             production Compose file
 
 All must work in PowerShell and Linux shells. Tool and library versions come from `uv.lock`; CI installs with `uv sync --locked`.
 
+- Configure: copy `.env.example` to `.env`, or set the variables it lists
 - Install: `uv sync`
 - Start database: `docker compose up -d --wait db`
 - Apply migrations: `uv run alembic upgrade head`
