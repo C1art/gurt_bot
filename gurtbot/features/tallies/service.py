@@ -138,14 +138,21 @@ class TallyService:
         return TallyPage(tallies, total, number, count)
 
     async def bump(
-        self, *, server_id: int, number: int, person_id: int, confirmed: bool = False
+        self,
+        *,
+        server_id: int,
+        number: int,
+        person_id: int,
+        confirmed: bool = False,
+        unlimited: bool = False,
     ) -> Bumped | NeedsConfirmation:
         async with self._sessions.begin() as session:
             repo = TallyRepo(session)
             tally = await _lock_tally(repo, server_id, number)
             # Read after taking the lock, so bumps are timed in the order they happen.
             now = self._now()
-            await _check_cooldown(repo, tally, person_id, now)
+            if not unlimited:
+                await _check_cooldown(repo, tally, person_id, now)
 
             last_bump = await repo.find_last_bump(server_id, number)
             if (

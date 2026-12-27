@@ -46,10 +46,10 @@ def make_service(bump_result: object = BUMPED) -> MagicMock:
     )
 
 
-def make_interaction(service: MagicMock | None = None) -> MagicMock:
+def make_interaction(service: MagicMock | None = None, *, admin: bool = False) -> MagicMock:
     interaction = MagicMock(guild_id=10, edit_original_response=AsyncMock())
     interaction.user.id = 2
-    interaction.permissions = discord.Permissions.none()
+    interaction.permissions = discord.Permissions(administrator=admin)
     interaction.response.defer = AsyncMock()
     interaction.response.send_message = AsyncMock()
     interaction.response.edit_message = AsyncMock()
@@ -99,13 +99,29 @@ def test_bump_command_privately_asks_if_someone_was_just_before() -> None:
     interaction.followup.send.assert_not_awaited()
 
 
+@pytest.mark.parametrize("admin", [True, False])
+def test_only_admins_skip_the_cooldown_however_they_add(admin: bool) -> None:
+    service = make_service()
+    press = make_interaction(service, admin=admin)
+
+    run_bump(service, make_interaction(admin=admin))
+    asyncio.run(BumpButton(8).callback(press))
+
+    async def confirm() -> None:
+        view = ConfirmBumpView(make_interaction(), service, 8, edit_post=AsyncMock())
+        await view.confirm.callback(press)
+
+    asyncio.run(confirm())
+    assert [call.kwargs["unlimited"] for call in service.bump.await_args_list] == [admin] * 3
+
+
 def test_button_updates_the_message_it_is_on() -> None:
     service = make_service()
     press = make_interaction(service)
 
     asyncio.run(BumpButton(8).callback(press))
 
-    service.bump.assert_awaited_once_with(server_id=10, number=8, person_id=2)
+    service.bump.assert_awaited_once_with(server_id=10, number=8, person_id=2, unlimited=False)
     assert "14 times" in sent(press.edit_original_response)["embed"].description
     assert isinstance(sent(press.followup.send)["view"], UndoBumpView)
 
@@ -152,7 +168,9 @@ def test_button_from_before_a_restart_still_works() -> None:
         await asyncio.sleep(0.05)
         return bump
 
-    asyncio.run(press_old_button()).assert_awaited_once_with(server_id=10, number=8, person_id=2)
+    asyncio.run(press_old_button()).assert_awaited_once_with(
+        server_id=10, number=8, person_id=2, unlimited=False
+    )
 
 
 @pytest.mark.parametrize("from_button", [True, False])

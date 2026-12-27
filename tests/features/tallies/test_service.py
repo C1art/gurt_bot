@@ -171,6 +171,18 @@ def test_confirming_does_not_bypass_the_cooldown(board: Board) -> None:
         board.bump(confirmed=True)
 
 
+def test_unlimited_bumps_skip_the_cooldown_but_not_the_confirmation(board: Board) -> None:
+    board.create()
+    for _ in range(2):
+        board.run(board.service.bump(server_id=SERVER, number=1, person_id=SAM, unlimited=True))
+    assert board.count() == 2
+
+    result = board.run(
+        board.service.bump(server_id=SERVER, number=1, person_id=ALEX, unlimited=True)
+    )
+    assert isinstance(result, NeedsConfirmation)
+
+
 def test_cooldown_can_be_changed_and_turned_off(board: Board) -> None:
     board.create()
     assert board.run(board.service.get_cooldown_minutes(SERVER)) == 5

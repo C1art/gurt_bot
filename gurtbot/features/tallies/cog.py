@@ -80,7 +80,10 @@ class Tallies(commands.GroupCog, name="tally", description="Count how often thin
         server_id = _server_id(interaction)
         number = await self.service.resolve(server_id, tally)
         result = await self.service.bump(
-            server_id=server_id, number=number, person_id=interaction.user.id
+            server_id=server_id,
+            number=number,
+            person_id=interaction.user.id,
+            unlimited=interaction.permissions.administrator,
         )
         if isinstance(result, NeedsConfirmation):
             view = ConfirmBumpView(interaction, self.service, number, edit_post=None)
@@ -236,6 +239,7 @@ class BumpButton(
             server_id=_server_id(interaction),
             number=self._number,
             person_id=interaction.user.id,
+            unlimited=interaction.permissions.administrator,
         )
         edit_post = interaction.edit_original_response
         if isinstance(result, NeedsConfirmation):
@@ -281,6 +285,7 @@ class ConfirmBumpView(NoteView):
             server_id=_server_id(interaction),
             number=self._number,
             person_id=interaction.user.id,
+            unlimited=interaction.permissions.administrator,
             confirmed=True,
         )
         if isinstance(result, NeedsConfirmation):
