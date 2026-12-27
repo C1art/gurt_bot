@@ -5,6 +5,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from gurtbot.core.database import create_engine, create_sessions
 from gurtbot.core.discovery import find_features
 from gurtbot.core.errors import handle_interaction_error, new_reference
 
@@ -29,10 +30,16 @@ class GurtBot(commands.Bot):
             allowed_contexts=app_commands.AppCommandContext(guild=True),
             allowed_installs=app_commands.AppInstallationType(guild=True),
         )
+        self._engine = create_engine()
+        self.sessions = create_sessions(self._engine)
 
     async def setup_hook(self) -> None:
         await self.load_features()
         await self.sync_commands()
+
+    async def close(self) -> None:
+        await super().close()
+        await self._engine.dispose()
 
     async def load_features(self) -> None:
         for name in find_features():
