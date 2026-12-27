@@ -1,5 +1,15 @@
 from sqlalchemy import MetaData
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.orm import DeclarativeBase
+
+from gurtbot.core.config import get_database_url
+
+type Sessions = async_sessionmaker[AsyncSession]
 
 
 class Base(DeclarativeBase):
@@ -13,3 +23,13 @@ class Base(DeclarativeBase):
             "pk": "pk_%(table_name)s",
         }
     )
+
+
+def create_engine() -> AsyncEngine:
+    # Pre-ping replaces connections that died in a database restart.
+    return create_async_engine(get_database_url(), pool_pre_ping=True)
+
+
+def create_sessions(engine: AsyncEngine) -> Sessions:
+    # Features return loaded rows after their session has closed.
+    return async_sessionmaker(engine, expire_on_commit=False)
