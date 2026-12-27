@@ -12,7 +12,7 @@ ENV PATH=/app/.venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin gurtbot
 WORKDIR /app
 COPY --from=build /app/.venv .venv
-COPY alembic.ini ./
+COPY alembic.ini pyproject.toml ./
 COPY migrations migrations
 COPY gurtbot gurtbot
 USER gurtbot

@@ -6,6 +6,7 @@ import discord
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.config import ConfigError, get_discord_token
 from gurtbot.core.log import setup_logging
+from gurtbot.core.version import get_version
 
 logger = logging.getLogger("gurtbot")
 
@@ -13,6 +14,7 @@ logger = logging.getLogger("gurtbot")
 def main() -> int:
     setup_logging()
     try:
+        logger.info("Starting GurtBot %s", get_version())
         GurtBot().run(get_discord_token(), log_handler=None)
     except ConfigError as error:
         logger.error("%s", error)

@@ -1,3 +1,5 @@
+import logging
+import re
 from unittest.mock import MagicMock
 
 import discord
@@ -14,6 +16,17 @@ def test_missing_token_exits_with_a_clear_message(
 
     assert main() == 1
     assert "DISCORD_TOKEN is not set" in caplog.text
+
+
+def test_version_is_logged_at_startup(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("DISCORD_TOKEN", "token")
+    monkeypatch.setattr(GurtBot, "run", MagicMock())
+
+    assert main() == 0
+    assert re.search(r"Starting GurtBot \d+\.\d+\.\d+$", caplog.text, re.MULTILINE)
 
 
 def test_rejected_token_exits_without_logging_it(
