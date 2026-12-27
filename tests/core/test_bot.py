@@ -1,8 +1,9 @@
 import asyncio
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 from discord.ext import commands
 
@@ -43,6 +44,19 @@ def test_commands_sync_once_after_features_load(monkeypatch: pytest.MonkeyPatch)
 
     assert len(synced) == 1
     assert "ping" in synced[0]
+
+
+def test_sync_remembers_slash_command_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    slash = MagicMock(id=11, type=discord.AppCommandType.chat_input)
+    slash.name = "ping"
+    menu = MagicMock(id=22, type=discord.AppCommandType.message)
+    menu.name = "Save quote"
+    bot = GurtBot()
+    monkeypatch.setattr(bot.tree, "sync", AsyncMock(return_value=[slash, menu]))
+
+    asyncio.run(bot.sync_commands())
+
+    assert bot.command_ids == {"ping": 11}
 
 
 def test_failed_sync_is_logged_and_does_not_stop_startup(

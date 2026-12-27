@@ -35,6 +35,8 @@ class GurtBot(commands.Bot):
         )
         self._engine = create_engine()
         self.sessions = create_sessions(self._engine)
+        # Discord's IDs for slash commands, by top-level name. Empty if the sync failed.
+        self.command_ids: dict[str, int] = {}
 
     async def setup_hook(self) -> None:
         await self.load_features()
@@ -56,6 +58,11 @@ class GurtBot(commands.Bot):
             # Discord keeps the previously synced commands, so the bot is still useful.
             logger.exception("Command sync failed; continuing with the existing commands")
         else:
+            self.command_ids = {
+                command.name: command.id
+                for command in synced
+                if command.type is discord.AppCommandType.chat_input
+            }
             logger.info("Synced %d commands", len(synced))
 
     async def on_ready(self) -> None:
