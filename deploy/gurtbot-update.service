@@ -3,8 +3,11 @@ Description=Update GurtBot to the latest release
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
+OnFailure=gurtbot-alert@%n.service
 
 [Service]
 Type=oneshot
 ExecStart=/opt/gurtbot/update.sh
+# Only runs after a success, so the next failure alerts again.
+ExecStartPost=/usr/bin/rm -f /run/gurtbot-alerted-%n
 TimeoutStartSec=15min
