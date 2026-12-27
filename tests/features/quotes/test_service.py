@@ -18,6 +18,7 @@ SERVER = 1
 # Larger than 32 bits, like real Discord IDs.
 ALEX = 900_000_000_000_000_001
 SAM = 900_000_000_000_000_002
+KIM = 900_000_000_000_000_003
 START = datetime(2026, 3, 12, 12, tzinfo=UTC)
 
 
@@ -49,7 +50,7 @@ class Book:
         *,
         server: int = SERVER,
         saver: int = SAM,
-        person: int = ALEX,
+        person: int = KIM,
         message: int | None = None,
         unlimited: bool = False,
     ) -> SaveResult:
@@ -87,7 +88,7 @@ def test_saved_message_keeps_its_details(book: Book) -> None:
 
     quote = book.run(book.service.get(SERVER, 1))
     assert quote.text == "I have instincts."
-    assert (quote.person_id, quote.saver_id) == (ALEX, SAM)
+    assert (quote.person_id, quote.saver_id) == (KIM, SAM)
     assert (quote.channel_id, quote.message_id) == (5, 77)
     assert (quote.said_at, quote.saved_at) == (START - timedelta(days=9), START)
 
@@ -103,6 +104,13 @@ def test_typed_quote_is_dated_when_it_was_added(book: Book) -> None:
 def test_unusable_text_is_refused(book: Book, text: str, expected: str) -> None:
     with pytest.raises(UserError, match=expected):
         book.save(text)
+
+
+@pytest.mark.parametrize("message", [None, 77])
+@pytest.mark.parametrize("unlimited", [False, True])
+def test_quoting_yourself_is_refused(book: Book, message: int | None, unlimited: bool) -> None:
+    with pytest.raises(UserError, match="can't quote yourself"):
+        book.save(saver=SAM, person=SAM, message=message, unlimited=unlimited)
 
 
 def test_longest_text_is_accepted(book: Book) -> None:
@@ -288,18 +296,18 @@ def test_search_ignores_case_and_treats_wildcards_literally(book: Book) -> None:
 
 def test_quotes_can_be_filtered_by_person(book: Book) -> None:
     book.save(person=ALEX)
-    book.save(person=SAM)
+    book.save(person=KIM)
 
-    page = book.run(book.service.get_page(SERVER, 1, person_id=SAM))
+    page = book.run(book.service.get_page(SERVER, 1, person_id=KIM))
     assert [quote.number for quote in page.quotes] == [2]
-    assert book.run(book.service.get_random(SERVER, SAM)).number == 2
+    assert book.run(book.service.get_random(SERVER, KIM)).number == 2
 
 
 def test_most_quoted_people_come_first(book: Book) -> None:
-    for person in (ALEX, SAM, SAM):
+    for person in (ALEX, KIM, KIM):
         book.save(person=person)
 
-    assert book.run(book.service.get_most_quoted(SERVER)) == [(SAM, 2), (ALEX, 1)]
+    assert book.run(book.service.get_most_quoted(SERVER)) == [(KIM, 2), (ALEX, 1)]
 
 
 def test_other_servers_never_see_the_quote(book: Book) -> None:

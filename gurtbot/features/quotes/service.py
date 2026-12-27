@@ -64,6 +64,8 @@ class QuoteService:
         source: SourceMessage | None = None,
         unlimited: bool = False,
     ) -> SaveResult:
+        if person_id == saver_id:
+            raise UserError("You can't quote yourself. Leave that to others.")
         text = text.strip()
         if not text:
             raise UserError("There's no text to quote.")
