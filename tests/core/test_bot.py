@@ -1,0 +1,56 @@
+import asyncio
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+from discord.ext import commands
+
+from gurtbot.core import bot as bot_module
+from gurtbot.core.bot import GurtBot
+
+
+def test_no_privileged_intents_are_requested() -> None:
+    intents = GurtBot().intents
+
+    assert not (intents.members or intents.presences or intents.message_content)
+
+
+def test_broken_feature_stops_startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / "broken_feature.py").write_text("raise RuntimeError('broken')")
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    monkeypatch.setattr(bot_module, "find_features", lambda: ["broken_feature"])
+    bot = GurtBot()
+    sync = AsyncMock()
+    monkeypatch.setattr(bot.tree, "sync", sync)
+
+    with pytest.raises(commands.ExtensionFailed):
+        asyncio.run(bot.setup_hook())
+    sync.assert_not_awaited()
+
+
+def test_commands_sync_once_after_features_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    bot = GurtBot()
+    synced: list[list[str]] = []
+
+    async def record_sync() -> list[object]:
+        synced.append([command.name for command in bot.tree.get_commands()])
+        return []
+
+    monkeypatch.setattr(bot.tree, "sync", record_sync)
+    asyncio.run(bot.setup_hook())
+
+    assert len(synced) == 1
+    assert "ping" in synced[0]
+
+
+def test_failed_sync_is_logged_and_does_not_stop_startup(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    bot = GurtBot()
+    monkeypatch.setattr(bot.tree, "sync", AsyncMock(side_effect=RuntimeError("discord is down")))
+
+    asyncio.run(bot.setup_hook())
+
+    assert "Command sync failed" in caplog.text
+    assert "discord is down" in caplog.text

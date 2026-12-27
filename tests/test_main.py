@@ -1,0 +1,27 @@
+from unittest.mock import MagicMock
+
+import discord
+import pytest
+
+from gurtbot.__main__ import main
+from gurtbot.core.bot import GurtBot
+
+
+def test_missing_token_exits_with_a_clear_message(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("DISCORD_TOKEN", raising=False)
+
+    assert main() == 1
+    assert "DISCORD_TOKEN is not set" in caplog.text
+
+
+def test_rejected_token_exits_without_logging_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("DISCORD_TOKEN", "wrong-token")
+    monkeypatch.setattr(GurtBot, "run", MagicMock(side_effect=discord.LoginFailure("rejected")))
+
+    assert main() == 1
+    assert "Discord rejected DISCORD_TOKEN" in caplog.text
+    assert "wrong-token" not in caplog.text
