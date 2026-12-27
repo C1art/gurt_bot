@@ -1,0 +1,59 @@
+import logging
+from typing import Any
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from gurtbot.core.discovery import find_features
+from gurtbot.core.errors import handle_interaction_error, new_reference
+
+logger = logging.getLogger(__name__)
+
+
+class GurtTree(app_commands.CommandTree["GurtBot"]):
+    async def on_error(
+        self, interaction: discord.Interaction["GurtBot"], error: app_commands.AppCommandError, /
+    ) -> None:
+        await handle_interaction_error(interaction, error)
+
+
+class GurtBot(commands.Bot):
+    def __init__(self) -> None:
+        super().__init__(
+            # A prefix is mandatory; this one doesn't need the message content intent.
+            command_prefix=commands.when_mentioned,
+            help_command=None,
+            tree_cls=GurtTree,
+            intents=discord.Intents.default(),
+            allowed_contexts=app_commands.AppCommandContext(guild=True),
+            allowed_installs=app_commands.AppInstallationType(guild=True),
+        )
+
+    async def setup_hook(self) -> None:
+        await self.load_features()
+        await self.sync_commands()
+
+    async def load_features(self) -> None:
+        for name in find_features():
+            await self.load_extension(name)
+            logger.info("Loaded feature %s", name)
+
+    async def sync_commands(self) -> None:
+        try:
+            synced = await self.tree.sync()
+        except Exception:
+            # Discord keeps the previously synced commands, so the bot is still useful.
+            logger.exception("Command sync failed; continuing with the existing commands")
+        else:
+            logger.info("Synced %d commands", len(synced))
+
+    async def on_ready(self) -> None:
+        logger.info("Connected as %s to %d servers", self.user, len(self.guilds))
+
+    async def on_message(self, message: discord.Message, /) -> None:
+        """Skip text command handling; the bot only has slash commands."""
+
+    # Any: events carry arbitrary arguments.
+    async def on_error(self, event_method: str, /, *args: Any, **kwargs: Any) -> None:
+        logger.exception("Unexpected error %s: event=%s", new_reference(), event_method)

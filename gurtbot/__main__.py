@@ -1,0 +1,30 @@
+import logging
+import sys
+
+import discord
+
+from gurtbot.core.bot import GurtBot
+from gurtbot.core.config import ConfigError, get_discord_token
+from gurtbot.core.log import setup_logging
+
+logger = logging.getLogger("gurtbot")
+
+
+def main() -> int:
+    setup_logging()
+    try:
+        GurtBot().run(get_discord_token(), log_handler=None)
+    except ConfigError as error:
+        logger.error("%s", error)
+        return 1
+    except discord.LoginFailure:
+        logger.error("Discord rejected DISCORD_TOKEN. Check that it is your bot's current token.")
+        return 1
+    except Exception:
+        logger.exception("The bot stopped because of an unexpected error")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

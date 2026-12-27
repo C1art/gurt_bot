@@ -1,0 +1,26 @@
+# Same line endings on every OS, regardless of core.autocrlf
+* text=auto eol=lf
+
+# Windows batch files need CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.py diff=python
+uv.lock linguist-generated
+
+# Binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.mp3 binary
+*.ogg binary
+*.opus binary
+*.wav binary
+*.mp4 binary
+*.webm binary
+*.ttf binary
+*.otf binary
+*.woff2 binary

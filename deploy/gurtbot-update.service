@@ -1,0 +1,10 @@
+[Unit]
+Description=Update GurtBot to the latest release
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/gurtbot/update.sh
+TimeoutStartSec=15min

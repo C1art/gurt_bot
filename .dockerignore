@@ -1,0 +1,12 @@
+# Ignore everything, then allow only what the Dockerfile copies.
+*
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!migrations
+!gurtbot
+
+.git
+**/.env
+**/.env.*
+**/__pycache__
