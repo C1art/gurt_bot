@@ -25,3 +25,15 @@ def test_rejected_token_exits_without_logging_it(
     assert main() == 1
     assert "Discord rejected DISCORD_TOKEN" in caplog.text
     assert "wrong-token" not in caplog.text
+
+
+def test_disabled_message_content_intent_exits_with_a_clear_message(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("DISCORD_TOKEN", "token")
+    monkeypatch.setattr(
+        GurtBot, "run", MagicMock(side_effect=discord.PrivilegedIntentsRequired(None))
+    )
+
+    assert main() == 1
+    assert "Turn on Message Content Intent" in caplog.text
