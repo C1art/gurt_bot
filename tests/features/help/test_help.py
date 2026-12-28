@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -15,13 +16,8 @@ ADMIN = discord.Permissions(administrator=True)
 
 
 @pytest.fixture
-def bot() -> GurtBot:
-    async def load() -> GurtBot:
-        bot = GurtBot()
-        await bot.load_features()
-        return bot
-
-    return asyncio.run(load())
+def bot(load_bot: Callable[[], GurtBot]) -> GurtBot:
+    return load_bot()
 
 
 def pages(bot: GurtBot, permissions: discord.Permissions) -> dict[str, str]:

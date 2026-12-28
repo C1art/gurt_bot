@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -25,13 +26,8 @@ def make_message(*, bot: bool = False, in_server: bool = True) -> MagicMock:
     return message
 
 
-def test_loaded_bot_listens_to_messages() -> None:
-    async def load() -> GurtBot:
-        bot = GurtBot()
-        await bot.load_features()
-        return bot
-
-    cog = asyncio.run(load()).get_cog("Replies")
+def test_loaded_bot_listens_to_messages(load_bot: Callable[[], GurtBot]) -> None:
+    cog = load_bot().get_cog("Replies")
 
     assert cog is not None
     assert [name for name, _ in cog.get_listeners()] == ["on_message"]

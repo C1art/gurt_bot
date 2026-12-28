@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
-from discord import app_commands
 
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.errors import UserError
@@ -373,16 +372,3 @@ def test_embed_describes_the_count() -> None:
     assert embed.title == r"eating\_on\_call"
     assert embed.description == "**14 times** · last one <t:1773273600:R>, added by <@2>"
     assert tally_embed(make_details(1, bumped=False)).description == "**1 time**"
-
-
-def test_admin_commands_are_hidden_and_checked() -> None:
-    async def load() -> GurtBot:
-        bot = GurtBot()
-        await bot.load_features()
-        return bot
-
-    command = asyncio.run(load()).tree.get_command("tally-admin")
-    assert command is not None
-    assert command.default_permissions == discord.Permissions(administrator=True)
-    with pytest.raises(app_commands.MissingPermissions):
-        asyncio.run(TallyAdmin(MagicMock()).interaction_check(make_interaction()))

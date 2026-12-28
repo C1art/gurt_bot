@@ -1,6 +1,6 @@
 import asyncio
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -10,6 +10,7 @@ from dotenv import dotenv_values
 from sqlalchemy import URL, make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from gurtbot.core.bot import GurtBot
 from gurtbot.core.database import Base, Sessions, create_engine, create_sessions
 
 ROOT = Path(__file__).parent.parent
@@ -60,6 +61,18 @@ async def _recreate_test_database() -> None:
         )
         await connection.execute(text(f'CREATE DATABASE "{TEST_URL.database}"'))
     await engine.dispose()
+
+
+@pytest.fixture
+def load_bot() -> Callable[[], GurtBot]:
+    """Makes a bot with every feature that is enabled when it's called."""
+
+    async def load() -> GurtBot:
+        bot = GurtBot()
+        await bot.load_features()
+        return bot
+
+    return lambda: asyncio.run(load())
 
 
 @pytest.fixture

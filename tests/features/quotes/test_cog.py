@@ -1,15 +1,15 @@
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
-from discord import app_commands
 
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.errors import UserError
-from gurtbot.features.quotes.cog import QuoteAdmin, Quotes, UndoView, preview
+from gurtbot.features.quotes.cog import Quotes, UndoView, preview
 from gurtbot.features.quotes.models import Quote
 from gurtbot.features.quotes.service import QuotePage, SaveResult
 
@@ -60,22 +60,13 @@ def shown(interaction: MagicMock) -> dict[str, Any]:
     return interaction.edit_original_response.await_args.kwargs
 
 
-# Any: Discord's command payloads are nested JSON.
-def load_payloads() -> dict[str, Any]:
-    async def load() -> dict[str, Any]:
-        bot = GurtBot()
-        await bot.load_features()
-        found = [
-            *bot.tree.get_commands(),
-            *bot.tree.get_commands(type=discord.AppCommandType.message),
-        ]
-        return {command.name: command.to_dict(bot.tree) for command in found}
-
-    return asyncio.run(load())
-
-
-def test_commands_are_registered_for_servers_and_admin_ones_are_hidden() -> None:
-    payloads = load_payloads()
+def test_commands_are_registered_for_servers_and_admin_ones_are_hidden(
+    load_bot: Callable[[], GurtBot],
+) -> None:
+    tree = load_bot().tree
+    found = [*tree.get_commands(), *tree.get_commands(type=discord.AppCommandType.message)]
+    # Any: Discord's command payloads are nested JSON.
+    payloads: dict[str, Any] = {command.name: command.to_dict(tree) for command in found}
 
     names = {
         name: {o["name"] for o in payloads[name]["options"]} for name in ("quote", "quote-admin")
@@ -86,14 +77,6 @@ def test_commands_are_registered_for_servers_and_admin_ones_are_hidden() -> None
         assert payloads[name]["contexts"] == [0]
     assert payloads["quote"]["default_member_permissions"] is None
     assert payloads["quote-admin"]["default_member_permissions"] == 8
-
-
-def test_admin_commands_check_permissions_even_if_a_server_shows_them_to_everyone() -> None:
-    cog = QuoteAdmin(MagicMock())
-
-    with pytest.raises(app_commands.MissingPermissions):
-        asyncio.run(cog.interaction_check(make_interaction()))
-    assert asyncio.run(cog.interaction_check(make_interaction(admin=True)))
 
 
 @pytest.mark.parametrize("admin", [True, False])

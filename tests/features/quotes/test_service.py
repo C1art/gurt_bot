@@ -1,7 +1,8 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from itertools import count
+from typing import Any
 
 import pytest
 
@@ -40,11 +41,9 @@ class Book:
         self._runner = runner
         self._unique = count(1)
 
-    def run[T](self, awaitable: Awaitable[T]) -> T:
-        async def wait() -> T:
-            return await awaitable
-
-        return self._runner.run(wait())
+    # Any: the types a coroutine sends and receives don't matter here.
+    def run[T](self, coroutine: Coroutine[Any, Any, T]) -> T:
+        return self._runner.run(coroutine)
 
     def save(
         self,
@@ -352,7 +351,7 @@ def test_most_quoted_people_come_first(book: Book) -> None:
 def test_other_servers_never_see_the_quote(book: Book) -> None:
     book.save("hello")
     service = book.service
-    lookups: list[Callable[[], Awaitable[object]]] = [
+    lookups: list[Callable[[], Coroutine[Any, Any, object]]] = [
         lambda: service.get(2, 1),
         lambda: service.get_random(2),
         lambda: service.get_page(2, 1),

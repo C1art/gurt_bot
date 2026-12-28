@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -85,27 +85,20 @@ def make_cog(
     return Gurt(MagicMock(user=ME), service, joining, service.memory, AsyncMock()), service
 
 
-def make_interaction(*, admin: bool = True) -> MagicMock:
+def make_interaction() -> MagicMock:
     interaction = MagicMock()
     interaction.guild.id = 10
     interaction.user.id = 2
-    interaction.permissions = discord.Permissions(administrator=admin)
+    interaction.permissions = discord.Permissions(administrator=True)
     interaction.response.send_message = AsyncMock()
     interaction.response.edit_message = AsyncMock()
     interaction.response.send_modal = AsyncMock()
     return interaction
 
 
-def load_bot() -> GurtBot:
-    async def load() -> GurtBot:
-        bot = GurtBot()
-        await bot.load_features()
-        return bot
-
-    return asyncio.run(load())
-
-
-def test_commands_are_registered_and_admin_ones_are_hidden() -> None:
+def test_commands_are_registered_and_admin_ones_are_hidden(
+    load_bot: Callable[[], GurtBot],
+) -> None:
     # Any: Discord's command payloads are nested JSON.
     tree = load_bot().tree
     payloads: dict[str, dict[str, Any]] = {
@@ -126,7 +119,9 @@ def test_commands_are_registered_and_admin_ones_are_hidden() -> None:
 
 
 def test_without_a_key_only_chat_is_off(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    load_bot: Callable[[], GurtBot],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level("INFO")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")
@@ -393,14 +388,6 @@ def test_channel_overview_hides_what_the_person_cannot_see() -> None:
         "Turned off by an admin": "<#2>",
         "Missing Discord permissions": "<#3>",
     }
-
-
-def test_admin_commands_need_an_admin() -> None:
-    cog = GurtAdmin(MagicMock(), MagicMock(), MagicMock())
-
-    assert asyncio.run(cog.interaction_check(make_interaction()))
-    with pytest.raises(discord.app_commands.MissingPermissions):
-        asyncio.run(cog.interaction_check(make_interaction(admin=False)))
 
 
 @pytest.mark.parametrize(

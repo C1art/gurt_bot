@@ -1,6 +1,7 @@
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import text as sql
@@ -49,11 +50,9 @@ class Diary:
     async def get_sayings(self, server_id: int) -> list[tuple[int, str]]:
         return self.sayings
 
-    def run[T](self, awaitable: Awaitable[T]) -> T:
-        async def wait() -> T:
-            return await awaitable
-
-        return self._runner.run(wait())
+    # Any: the types a coroutine sends and receives don't matter here.
+    def run[T](self, coroutine: Coroutine[Any, Any, T]) -> T:
+        return self._runner.run(coroutine)
 
     def visit(self, *lines: tuple[int, str], server: int = SERVER) -> None:
         """Have a chat with Gurt that then goes quiet, and let Gurt write notes about it."""

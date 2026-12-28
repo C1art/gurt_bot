@@ -27,6 +27,8 @@ include = ["gurtbot", "migrations", "tests"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = ["--import-mode=importlib"]
+# From discord.py itself.
+filterwarnings = ["ignore:.count. is passed as positional argument:DeprecationWarning"]
 
 [dependency-groups]
 dev = [
