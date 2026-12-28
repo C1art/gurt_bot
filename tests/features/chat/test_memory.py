@@ -186,6 +186,26 @@ def test_nothing_is_noted_where_gurt_is_off_or_it_got_serious(diary: Diary, tabl
     assert not diary.ai.asked
 
 
+def test_what_was_said_while_it_was_serious_is_left_out(diary: Diary) -> None:
+    async def end_serious_time() -> None:
+        async with diary.sessions.begin() as session:
+            channel = await ChatRepo(session).lock_channel(SERVER, CHANNEL)
+            channel.serious_until = START
+
+    diary.run(end_serious_time())
+    diary.run(diary.service.note_visit(SERVER, CHANNEL, CHANNEL))
+    diary.now += timedelta(minutes=20)
+    diary.finish(
+        [
+            ChatMessage(n, SAM, "sam", f"message {n}", START + timedelta(minutes=n))
+            for n in range(-4, 5)
+        ]
+    )
+
+    assert "message 0" in diary.ai.asked[0]
+    assert "message -" not in diary.ai.asked[0]
+
+
 def test_unwanted_notes_are_dropped(diary: Diary) -> None:
     diary.note(Note("sam is depressed"), Note(" "), Note("x" * 201), Note("soup war"))
     # Only the first three are considered.

@@ -303,6 +303,23 @@ def test_joining_in_stays_out_of_self_harm_talk_and_serious_channels(room: Room)
     assert not room.run(room.service.can_answer(SERVER, CHANNEL, SAM, is_invited=False))
 
 
+def test_ping_about_something_harmless_ends_the_serious_time(room: Room) -> None:
+    joke = room.ai.answer
+    room.ai.answer = Answer(0, is_real=True)
+    room.say()
+    room.say()
+    assert room.is_serious()
+
+    room.ai.answer = joke
+    room.now += timedelta(minutes=5)
+    # Nobody asked Gurt, or the joke is a dark one, so this doesn't tell enough.
+    room.say(cue=Cue.NAME)
+    room.say(before=(ALEX, "this queue is so long im gonna kms"))
+    assert room.is_serious()
+    assert room.say() == Reply("no")
+    assert not room.is_serious()
+
+
 def test_follow_ups_use_the_persons_replies_and_end_silently(room: Room) -> None:
     for _ in range(4):
         assert room.say().text

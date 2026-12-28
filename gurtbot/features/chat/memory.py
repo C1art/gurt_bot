@@ -216,7 +216,8 @@ class MemoryService:
         if any(is_clearly_serious(message.text) for message in messages):
             logger.info("No notes about a serious chat: channel=%s", visit.channel_id)
             return
-        if not await self._may_note(visit):
+        since = await self._find_note_start(visit)
+        if since is None:
             logger.info("No notes, because chatting is off here: channel=%s", visit.channel_id)
             return
         async with self._sessions() as session:
@@ -226,7 +227,9 @@ class MemoryService:
             [
                 message
                 for message in messages
-                if message.author_id not in hidden and not is_private(message.text)
+                if message.sent_at >= since
+                and message.author_id not in hidden
+                and not is_private(message.text)
             ],
             gurt_id,
         )
@@ -242,17 +245,19 @@ class MemoryService:
         )
         await self._write_notes(visit.server_id, transcript, old)
 
-    async def _may_note(self, visit: ChatVisit) -> bool:
-        now = self._now()
+    async def _find_note_start(self, visit: ChatVisit) -> datetime | None:
+        """Return from when on a chat may be noted, or None if it may not be at all."""
         async with self._sessions() as session:
             repo = ChatRepo(session)
             server = await repo.find_server(visit.server_id)
             channel = await repo.find_channel(visit.server_id, visit.settings_channel_id)
-        if server and not server.is_on:
-            return False
-        return channel is None or (
-            channel.is_on and (channel.serious_until is None or channel.serious_until <= now)
-        )
+        if (server and not server.is_on) or (channel and not channel.is_on):
+            return None
+        # Nothing from a serious conversation is remembered.
+        serious_until = channel.serious_until if channel else None
+        if serious_until is None:
+            return visit.started_at - LEAD_TIME
+        return serious_until if serious_until <= self._now() else None
 
     async def _write_notes(
         self, server_id: int, transcript: Transcript, old: Sequence[Memory]
