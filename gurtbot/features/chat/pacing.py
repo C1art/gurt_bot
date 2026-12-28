@@ -20,9 +20,20 @@ class Pace:
 
     def allows(self, replies: Sequence[datetime], now: datetime) -> bool:
         """Return whether there can be another reply, given those since a day ago, oldest first."""
-        if count_today(replies, now) >= self.daily:
-            return False
-        return self._get_recovery(replies, now) <= self.refill * (self.burst - 1)
+        return self.count_ready(replies, now) > 0
+
+    def count_ready(self, replies: Sequence[datetime], now: datetime) -> int:
+        """Return how many replies there can be right away."""
+        in_burst = (self.refill * self.burst - self._get_recovery(replies, now)) // self.refill
+        return max(min(in_burst, self.daily - count_today(replies, now)), 0)
+
+    def get_next_time(self, replies: Sequence[datetime], now: datetime) -> datetime:
+        """Return when there can be another reply, which is now if there's one ready."""
+        wait = self._get_recovery(replies, now) - self.refill * (self.burst - 1)
+        refilled_at = now + max(wait, timedelta())
+        if count_today(replies, now) < self.daily:
+            return refilled_at
+        return max(refilled_at, get_next_reset(now))
 
     def get_fullness(self, replies: Sequence[datetime], now: datetime) -> float:
         """Return how much of the burst is left, from 0 to 1."""
@@ -39,10 +50,14 @@ class Pace:
 
 
 def count_today(replies: Sequence[datetime], now: datetime) -> int:
-    reset_at = datetime.combine(now.date(), RESET_TIME, now.tzinfo)
-    if reset_at > now:
-        reset_at -= DAY
+    reset_at = get_next_reset(now) - DAY
     return sum(replied_at >= reset_at for replied_at in replies)
+
+
+def get_next_reset(now: datetime) -> datetime:
+    """Return when the daily numbers start over."""
+    reset_at = datetime.combine(now.date(), RESET_TIME, now.tzinfo)
+    return reset_at if reset_at > now else reset_at + DAY
 
 
 # Someone who never stops can keep going for 18 hours before reaching the daily number.

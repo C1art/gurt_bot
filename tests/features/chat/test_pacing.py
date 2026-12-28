@@ -22,6 +22,28 @@ def test_burst_then_a_slow_refill() -> None:
     assert replies[8:11] == [NOON + timedelta(minutes=90 * n) for n in (1, 2, 3)]
 
 
+def test_ready_replies_and_the_next_time_match_what_is_allowed() -> None:
+    replies = reply_when_possible(PERSON_PACE, hours=30)
+
+    for minute in range(0, 30 * 60, 7):
+        now = NOON + timedelta(minutes=minute, seconds=30)
+        known = [time for time in replies if now - DAY < time <= now]
+        next_at = PERSON_PACE.get_next_time(known, now)
+        # Everything that's ready can be used at once, and nothing more.
+        ready = PERSON_PACE.count_ready(known, now)
+        for _ in range(ready):
+            assert PERSON_PACE.allows(known, now)
+            known.append(now)
+        assert not PERSON_PACE.allows(known, now)
+
+        if ready:
+            assert next_at == now
+        else:
+            assert next_at > now
+            assert not PERSON_PACE.allows(known, next_at - timedelta(seconds=1))
+            assert PERSON_PACE.allows(known, next_at)
+
+
 def test_nonstop_use_lasts_most_of_the_day() -> None:
     by_person = reply_when_possible(PERSON_PACE, hours=22)
     by_server = reply_when_possible(SERVER_PACE, hours=22)

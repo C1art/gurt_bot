@@ -246,6 +246,44 @@ def test_admin_can_reset_everyone_without_resetting_the_cost(room: Room) -> None
     assert (status.replies_today, status.cost) == (1, 0.0026)
 
 
+def test_people_can_see_their_own_usage(room: Room) -> None:
+    usage = room.run(room.service.get_usage(SERVER, SAM))
+    assert (usage.used_today, usage.ready, usage.next_at) == (0, 8, START)
+    assert usage.resets_at == START + timedelta(hours=22)
+
+    for _ in range(8):
+        room.say()
+    # Neither someone else's replies nor joining in uninvited count.
+    room.say(person=ALEX)
+    room.say(cue=Cue.NAME)
+
+    usage = room.run(room.service.get_usage(SERVER, SAM))
+    assert (usage.used_today, usage.ready) == (8, 0)
+    assert usage.next_at == START + timedelta(minutes=90)
+    assert usage.server_next_at is None
+    assert not usage.is_budget_used_up
+
+
+def test_usage_shows_when_nobody_can_get_replies(room: Room) -> None:
+    room.ai.answer = Answer(MONTHLY_BUDGET // 25, text="no")
+    for person in range(25):
+        room.say(person=person)
+
+    usage = room.run(room.service.get_usage(SERVER, SAM))
+    assert (usage.used_today, usage.ready) == (0, 8)
+    assert usage.server_next_at == START + timedelta(minutes=15)
+    assert usage.is_budget_used_up
+
+
+def test_usage_is_not_shown_to_those_who_get_no_replies(room: Room) -> None:
+    room.run(room.service.opt_out(SERVER, SAM))
+    with pytest.raises(UserError, match="opted out"):
+        room.run(room.service.get_usage(SERVER, SAM))
+    room.run(room.service.turn(SERVER, on=False))
+    with pytest.raises(UserError, match="turned off"):
+        room.run(room.service.get_usage(SERVER, ALEX))
+
+
 def test_reset_does_not_raise_the_monthly_budget(room: Room) -> None:
     room.ai.answer = Answer(MONTHLY_BUDGET, text="no")
     room.say()

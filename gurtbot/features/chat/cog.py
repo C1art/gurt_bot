@@ -3,6 +3,7 @@ import logging
 import re
 import textwrap
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import timedelta
 from typing import Any
 
 import discord
@@ -13,10 +14,11 @@ from gurtbot.core.bot import GurtBot
 from gurtbot.core.views import DeleteView, Page, show_pages
 from gurtbot.features.chat.joining import JoinService
 from gurtbot.features.chat.memory import MemoryService
+from gurtbot.features.chat.pacing import PERSON_PACE
 from gurtbot.features.chat.prompt import ChatMessage
 from gurtbot.features.chat.recall import Memory
 from gurtbot.features.chat.scoring import Cue, has_name
-from gurtbot.features.chat.service import NOTHING, ChannelState, ChatService, Reply
+from gurtbot.features.chat.service import NOTHING, ChannelState, ChatService, Reply, Usage
 
 logger = logging.getLogger(__name__)
 
@@ -205,6 +207,11 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
             embed.set_footer(text="An admin turned Gurt's chatting off on this whole server.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    @app_commands.command(description="Show how many of Gurt's replies you have left today")
+    async def usage(self, interaction: discord.Interaction[GurtBot]) -> None:
+        usage = await self._service.get_usage(get_server(interaction).id, interaction.user.id)
+        await interaction.response.send_message(_describe_usage(usage), ephemeral=True)
+
     @app_commands.command(description="Show what Gurt remembers about you")
     async def memories(self, interaction: discord.Interaction[GurtBot]) -> None:
         await show_memories(interaction, self._memory, interaction.user.id)
@@ -243,6 +250,29 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
     async def opt_in(self, interaction: discord.Interaction[GurtBot]) -> None:
         await self._service.opt_in(get_server(interaction).id, interaction.user.id)
         await interaction.response.send_message("I can talk with you again.", ephemeral=True)
+
+
+def _describe_usage(usage: Usage) -> str:
+    lines = [
+        f"You've used **{usage.used_today} of {PERSON_PACE.daily}** replies today. "
+        f"That starts over at {discord.utils.format_dt(usage.resets_at, 't')}."
+    ]
+    if usage.is_budget_used_up:
+        lines.append("Gurt's monthly budget is used up, so nobody gets replies right now.")
+    elif usage.server_next_at:
+        next_time = discord.utils.format_dt(usage.server_next_at, "t")
+        lines.append(f"This whole server is out of replies until {next_time}.")
+    elif usage.ready:
+        lines.append(f"You can get **{usage.ready}** right now.")
+    else:
+        next_time = discord.utils.format_dt(usage.next_at, "t")
+        lines.append(f"You're out for now, and your next one is ready at {next_time}.")
+    lines.append(
+        f"-# You can get up to {PERSON_PACE.burst} in a row, and one comes back every "
+        f"{PERSON_PACE.refill // timedelta(minutes=1)} minutes. It's free when Gurt only joins in "
+        "because someone said its name."
+    )
+    return "\n".join(lines)
 
 
 async def show_memories(

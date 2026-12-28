@@ -18,6 +18,7 @@ from gurtbot.features.chat.pacing import (
     PERSON_PACE,
     SERVER_PACE,
     count_today,
+    get_next_reset,
 )
 from gurtbot.features.chat.prompt import (
     DEFAULT_PERSONALITY,
@@ -74,6 +75,19 @@ class Status:
     replies_today: int
     # In dollars, over the last 30 days.
     cost: float
+
+
+@dataclass(frozen=True)
+class Usage:
+    """How many replies someone got and can still get."""
+
+    used_today: int
+    ready: int
+    next_at: datetime
+    resets_at: datetime
+    # When the server gets replies again, or None if it has some left.
+    server_next_at: datetime | None
+    is_budget_used_up: bool
 
 
 class ChatService:
@@ -325,6 +339,29 @@ class ChatService:
             cost = await repo.sum_costs(server_id, after=now - MONTH)
         return Status(
             server is None or server.is_on, count_today(replies, now), cost / 1_000_000_000
+        )
+
+    async def get_usage(self, server_id: int, person_id: int) -> Usage:
+        now = self._now()
+        async with self._sessions() as session:
+            repo = ChatRepo(session)
+            server = await repo.find_server(server_id)
+            if server and not server.is_on:
+                raise UserError("Gurt's chatting is turned off on this server.")
+            if person_id in await repo.list_opted_out(server_id):
+                raise UserError("You opted out, so I don't answer you. `/gurt opt-in` undoes this.")
+            by_everyone = await repo.list_call_times(server_id, after=now - DAY)
+            own = await repo.list_call_times(server_id, person_id, after=now - DAY, is_invited=True)
+            cost = await repo.sum_costs(after=now - MONTH)
+        return Usage(
+            used_today=count_today(own, now),
+            ready=PERSON_PACE.count_ready(own, now),
+            next_at=PERSON_PACE.get_next_time(own, now),
+            resets_at=get_next_reset(now),
+            server_next_at=None
+            if SERVER_PACE.allows(by_everyone, now)
+            else SERVER_PACE.get_next_time(by_everyone, now),
+            is_budget_used_up=cost >= MONTHLY_BUDGET,
         )
 
     async def get_personality(self, server_id: int) -> str:

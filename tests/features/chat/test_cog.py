@@ -15,7 +15,7 @@ from gurtbot.features.chat.memory import PAGE_SIZE, MemoryPage
 from gurtbot.features.chat.recall import Memory
 from gurtbot.features.chat.schedule import Window
 from gurtbot.features.chat.scoring import Cue
-from gurtbot.features.chat.service import NOTHING, ChannelState, Reply, Status
+from gurtbot.features.chat.service import NOTHING, ChannelState, Reply, Status, Usage
 
 ME = MagicMock(id=99, display_name="GurtBot Dev")
 
@@ -116,6 +116,7 @@ def test_commands_are_registered_and_admin_ones_are_hidden() -> None:
         "quiet",
         "wake",
         "channels",
+        "usage",
         "memories",
         "forget",
         "opt-out",
@@ -402,6 +403,43 @@ def test_status_shows_whether_gurt_is_online(is_online: bool) -> None:
     text = interaction.response.send_message.await_args.args[0]
     assert f"Gurt is {'online' if is_online else 'offline'} right now" in text
     assert "<t:1768071600:t>–<t:1768075200:t>" in text
+
+
+@pytest.mark.parametrize(
+    ("ready", "is_server_out", "is_budget_used_up", "expected"),
+    [
+        (3, False, False, "You can get **3** right now."),
+        (0, False, False, "your next one is ready at <t:1768075200:t>."),
+        (3, True, False, "This whole server is out of replies until <t:1768078800:t>."),
+        (3, True, True, "monthly budget is used up"),
+    ],
+)
+def test_usage_is_shown_privately(
+    ready: int, is_server_out: bool, is_budget_used_up: bool, expected: str
+) -> None:
+    now = datetime(2026, 1, 10, 19, tzinfo=UTC)
+    usage = Usage(
+        used_today=5,
+        ready=ready,
+        next_at=now + timedelta(hours=1),
+        resets_at=now + timedelta(hours=15),
+        server_next_at=now + timedelta(hours=2) if is_server_out else None,
+        is_budget_used_up=is_budget_used_up,
+    )
+    service = MagicMock(get_usage=AsyncMock(return_value=usage))
+    interaction = make_interaction()
+    # Any: the decorator hides that the callback takes the cog first.
+    callback: Any = Gurt.usage.callback
+
+    asyncio.run(
+        callback(Gurt(MagicMock(), service, MagicMock(), MagicMock(), AsyncMock()), interaction)
+    )
+
+    service.get_usage.assert_awaited_once_with(10, 2)
+    sent = interaction.response.send_message.await_args
+    assert sent.args[0].startswith("You've used **5 of 20** replies today.")
+    assert expected in sent.args[0]
+    assert sent.kwargs == {"ephemeral": True}
 
 
 def test_personality_form_shows_the_current_text_and_saves() -> None:
