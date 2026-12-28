@@ -4,14 +4,14 @@ import re
 import textwrap
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import timedelta
-from typing import Any
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
-from gurtbot.core.views import DeleteView, Page, show_pages
+from gurtbot.core.cogs import get_server
+from gurtbot.core.views import DeleteView, Page, make_list_page, show_pages
 from gurtbot.features.chat.joining import JoinService
 from gurtbot.features.chat.memory import MemoryService
 from gurtbot.features.chat.pacing import PERSON_PACE
@@ -287,13 +287,9 @@ async def show_memories(
 
     async def load(number: int) -> Page:
         page = await memory.get_page(server_id, number, person_id)
-        embed = discord.Embed(
-            title=f"What Gurt remembers ({page.total})",
-            description="\n".join(_describe_memory(found) for found in page.memories),
-            color=discord.Color.blurple(),
-        )
-        embed.set_footer(text=f"Page {page.number} of {page.count}")
-        return Page(embed, page.number, page.count)
+        lines = [_describe_memory(found) for found in page.memories]
+        title = f"What Gurt remembers ({page.total})"
+        return make_list_page(title, lines, page.number, page.count)
 
     await show_pages(interaction, load)
 
@@ -419,10 +415,3 @@ def _current_channel_id(interaction: discord.Interaction[GurtBot]) -> int:
     if interaction.channel_id is None:
         raise app_commands.NoPrivateMessage
     return interaction.channel_id
-
-
-# Any: works for interactions from every client type.
-def get_server(interaction: discord.Interaction[Any]) -> discord.Guild:
-    if interaction.guild is None:
-        raise app_commands.NoPrivateMessage
-    return interaction.guild

@@ -9,8 +9,9 @@ from discord import app_commands
 from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
+from gurtbot.core.cogs import AdminCog, get_server
 from gurtbot.core.errors import UserError
-from gurtbot.core.views import DeleteView, Page, TemporaryView, show_pages
+from gurtbot.core.views import DeleteView, Page, TemporaryView, make_list_page, show_pages
 from gurtbot.features.quotes.models import Quote
 from gurtbot.features.quotes.service import (
     MAX_TEXT_LENGTH,
@@ -58,7 +59,7 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
                 "That was posted by a webhook, which has no Discord account to credit the quote to."
             )
         result = await self._service.save(
-            server_id=_server(interaction).id,
+            server_id=get_server(interaction).id,
             saver_id=interaction.user.id,
             person_id=message.author.id,
             text=message.content,
@@ -76,7 +77,7 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
         text: app_commands.Range[str, 1, MAX_TEXT_LENGTH],
     ) -> None:
         result = await self._service.save(
-            server_id=_server(interaction).id,
+            server_id=get_server(interaction).id,
             saver_id=interaction.user.id,
             person_id=person.id,
             text=text,
@@ -90,7 +91,7 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
         self, interaction: discord.Interaction[GurtBot], person: discord.User | None = None
     ) -> None:
         quote = await self._service.get_random(
-            _server(interaction).id, person.id if person else None
+            get_server(interaction).id, person.id if person else None
         )
         await interaction.response.defer()
         await interaction.edit_original_response(embed=await _look_up_quote(interaction, quote))
@@ -98,13 +99,13 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
     @app_commands.command(description="Show one quote in full")
     @app_commands.describe(number="The quote's number")
     async def show(self, interaction: discord.Interaction[GurtBot], number: QuoteNumber) -> None:
-        quote = await self._service.get(_server(interaction).id, number)
+        quote = await self._service.get(get_server(interaction).id, number)
         await interaction.response.defer()
         await interaction.edit_original_response(embed=await _look_up_quote(interaction, quote))
 
     @app_commands.command(description="Show who gets quoted the most")
     async def top(self, interaction: discord.Interaction[GurtBot]) -> None:
-        top = await self._service.get_most_quoted(_server(interaction).id)
+        top = await self._service.get_most_quoted(get_server(interaction).id)
         await interaction.response.defer()
         people = await _look_up_people(interaction, (person_id for person_id, _ in top))
         lines = [
@@ -118,7 +119,7 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
     async def list_quotes(
         self, interaction: discord.Interaction[GurtBot], person: discord.User | None = None
     ) -> None:
-        server_id = _server(interaction).id
+        server_id = get_server(interaction).id
         person_id = person.id if person else None
 
         async def load(number: int) -> Page:
@@ -134,7 +135,7 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
         interaction: discord.Interaction[GurtBot],
         text: app_commands.Range[str, 1, 100],
     ) -> None:
-        server_id = _server(interaction).id
+        server_id = get_server(interaction).id
 
         async def load(number: int) -> Page:
             page = await self._service.get_page(server_id, number, text=text)
@@ -156,16 +157,9 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
             await interaction.edit_original_response(embed=embed, view=view)
 
 
-@app_commands.default_permissions(administrator=True)
-class QuoteAdmin(commands.GroupCog, name="quote-admin", description="Manage this server's quotes"):
+class QuoteAdmin(AdminCog, name="quote-admin", description="Manage this server's quotes"):
     def __init__(self, service: QuoteService) -> None:
         self._service = service
-
-    # The default permissions only hide the commands, and servers can override them.
-    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
-        if not interaction.permissions.administrator:
-            raise app_commands.MissingPermissions(["administrator"])
-        return True
 
     @app_commands.command(description="Show or change how many quotes each person can save")
     @app_commands.describe(
@@ -178,7 +172,7 @@ class QuoteAdmin(commands.GroupCog, name="quote-admin", description="Manage this
         daily: Limit | None = None,
         monthly: Limit | None = None,
     ) -> None:
-        server_id = _server(interaction).id
+        server_id = get_server(interaction).id
         if daily is None and monthly is None:
             message = _describe_limits(await self._service.get_limits(server_id))
         else:
@@ -188,7 +182,7 @@ class QuoteAdmin(commands.GroupCog, name="quote-admin", description="Manage this
 
     @app_commands.command(name="reset-limits", description="Put both limits back to the defaults")
     async def reset_limits(self, interaction: discord.Interaction[GurtBot]) -> None:
-        limits = await self._service.reset_limits(_server(interaction).id)
+        limits = await self._service.reset_limits(get_server(interaction).id)
         await interaction.response.send_message(
             f"Limits reset. {_describe_limits(limits)}", ephemeral=True
         )
@@ -200,7 +194,7 @@ class QuoteAdmin(commands.GroupCog, name="quote-admin", description="Manage this
     async def reset_usage(
         self, interaction: discord.Interaction[GurtBot], person: discord.User | None = None
     ) -> None:
-        await self._service.reset_usage(_server(interaction).id, person.id if person else None)
+        await self._service.reset_usage(get_server(interaction).id, person.id if person else None)
         await interaction.response.send_message(
             f"{person.mention if person else 'Everyone'} can save quotes up to the limits again.",
             ephemeral=True,
@@ -209,7 +203,7 @@ class QuoteAdmin(commands.GroupCog, name="quote-admin", description="Manage this
     @app_commands.command(description="Permanently delete a quote")
     @app_commands.describe(number="The quote's number")
     async def delete(self, interaction: discord.Interaction[GurtBot], number: QuoteNumber) -> None:
-        server_id = _server(interaction).id
+        server_id = get_server(interaction).id
         quote = await self._service.get(server_id, number)
         await interaction.response.defer(ephemeral=True)
         await interaction.edit_original_response(
@@ -251,9 +245,7 @@ async def _format_page(
         f"**#{quote.number}** {people[quote.person_id].label}: {preview(quote.text)}"
         for quote in page.quotes
     ]
-    embed = _embed(f"{title} ({page.total})", "\n".join(lines))
-    embed.set_footer(text=f"Page {page.number} of {page.count}")
-    return Page(embed, page.number, page.count)
+    return make_list_page(f"{title} ({page.total})", lines, page.number, page.count)
 
 
 async def _look_up_quote(interaction: discord.Interaction[GurtBot], quote: Quote) -> discord.Embed:
@@ -281,7 +273,7 @@ async def _look_up_people(
 ) -> dict[int, Person]:
     ids = list(set(person_ids))
     # Not from the cache: without the members intent it misses people and goes stale.
-    members = await _server(interaction).query_members(user_ids=ids, limit=len(ids), cache=False)
+    members = await get_server(interaction).query_members(user_ids=ids, limit=len(ids), cache=False)
     people = {member.id: _describe(member) for member in members}
     former_ids = [person_id for person_id in ids if person_id not in people]
     former = await asyncio.gather(*(_look_up_former(interaction.client, i) for i in former_ids))
@@ -319,9 +311,3 @@ def preview(text: str) -> str:
     if len(text) > PREVIEW_LENGTH:
         text = f"{text[: PREVIEW_LENGTH - 1].rstrip()}…"
     return discord.utils.escape_markdown(text, ignore_links=False)
-
-
-def _server(interaction: discord.Interaction[GurtBot]) -> discord.Guild:
-    if interaction.guild is None:
-        raise app_commands.NoPrivateMessage
-    return interaction.guild

@@ -10,8 +10,9 @@ from discord import app_commands
 from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
+from gurtbot.core.cogs import AdminCog
 from gurtbot.core.errors import handle_interaction_error
-from gurtbot.core.views import DeleteView, Page, TemporaryView, show_pages
+from gurtbot.core.views import DeleteView, Page, TemporaryView, make_list_page, show_pages
 from gurtbot.features.tallies.models import TallyPost
 from gurtbot.features.tallies.service import (
     MAX_NAME_LENGTH,
@@ -128,27 +129,15 @@ class Tallies(commands.GroupCog, name="tally", description="Count how often thin
                 f"**{tally.count}**"
                 for tally in page.tallies
             ]
-            embed = discord.Embed(
-                title=f"{'Matching tallies' if search else 'Tallies'} ({page.total})",
-                description="\n".join(lines),
-                color=discord.Color.blurple(),
-            )
-            embed.set_footer(text=f"Page {page.number} of {page.count}")
-            return Page(embed, page.number, page.count)
+            title = f"{'Matching tallies' if search else 'Tallies'} ({page.total})"
+            return make_list_page(title, lines, page.number, page.count)
 
         await show_pages(interaction, load)
 
 
-@app_commands.default_permissions(administrator=True)
-class TallyAdmin(commands.GroupCog, name="tally-admin", description="Manage this server's tallies"):
+class TallyAdmin(AdminCog, name="tally-admin", description="Manage this server's tallies"):
     def __init__(self, service: TallyService) -> None:
         self._service = service
-
-    # The default permissions only hide the commands, and servers can override them.
-    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
-        if not interaction.permissions.administrator:
-            raise app_commands.MissingPermissions(["administrator"])
-        return True
 
     @app_commands.command(description="Rename a tally")
     @app_commands.describe(tally="Its name or number", name="The new name")

@@ -84,8 +84,9 @@ class QuoteService:
                 existing = await repo.find_by_message(server_id, source.message_id)
                 if existing:
                     return SaveResult(existing, already_saved=True)
+            wording = _wording(text)
             for quote in await repo.list_all(server_id):
-                if _wording(quote.text) == _wording(text):
+                if _wording(quote.text) == wording:
                     return SaveResult(quote, already_saved=True)
 
             # Read after taking the lock, so saves are timed in the order they happen.

@@ -2,12 +2,12 @@ from typing import Self
 
 import discord
 from discord import app_commands
-from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
+from gurtbot.core.cogs import AdminCog, get_server
 from gurtbot.core.errors import handle_interaction_error
 from gurtbot.core.views import DeleteView, TemporaryView
-from gurtbot.features.chat.cog import MemoryNumber, TalkChannel, get_server, show_memories
+from gurtbot.features.chat.cog import MemoryNumber, TalkChannel, show_memories
 from gurtbot.features.chat.joining import JoinService
 from gurtbot.features.chat.memory import MemoryService
 from gurtbot.features.chat.pacing import SERVER_PACE
@@ -18,18 +18,11 @@ RESET_TIMEOUT = 60
 MAX_PERSONALITY_LENGTH = 4000
 
 
-@app_commands.default_permissions(administrator=True)
-class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gurt talks"):
+class GurtAdmin(AdminCog, name="gurt-admin", description="Manage how Gurt talks"):
     def __init__(self, service: ChatService, joining: JoinService, memory: MemoryService) -> None:
         self._service = service
         self._joining = joining
         self._memory = memory
-
-    # The default permissions only hide the commands, and servers can override them.
-    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
-        if not interaction.permissions.administrator:
-            raise app_commands.MissingPermissions(["administrator"])
-        return True
 
     @app_commands.command(description="Turn Gurt's chatting off on this server; settings are kept")
     async def off(self, interaction: discord.Interaction[GurtBot]) -> None:

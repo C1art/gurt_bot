@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -80,6 +80,12 @@ class Page:
     embed: discord.Embed
     number: int
     count: int
+
+
+def make_list_page(title: str, lines: Iterable[str], number: int, count: int) -> Page:
+    embed = discord.Embed(title=title, description="\n".join(lines), color=discord.Color.blurple())
+    embed.set_footer(text=f"Page {number} of {count}")
+    return Page(embed, number, count)
 
 
 type LoadPage = Callable[[int], Awaitable[Page]]
