@@ -14,6 +14,11 @@ _FOLDER = Path(__file__).parent
 DEFAULT_PERSONALITY = (_FOLDER / "personality.txt").read_text(encoding="utf-8").strip()
 _RULES = (_FOLDER / "rules.txt").read_text(encoding="utf-8").strip()
 
+_UNINVITED = (
+    "This time nobody pinged you: the message only has your name in it. If they're talking to "
+    "you, or it's a jab at you, answer as usual. If they only mention you in passing, say nothing."
+)
+
 
 @dataclass(frozen=True)
 class ChatMessage:
@@ -39,8 +44,9 @@ class Chat:
         return [*self.earlier, *self.recent]
 
 
-def build_instructions(personality: str) -> str:
-    return _RULES.replace("{personality}", personality)
+def build_instructions(personality: str, *, is_invited: bool = True) -> str:
+    instructions = _RULES.replace("{personality}", personality)
+    return instructions if is_invited else f"{instructions}\n\n{_UNINVITED}"
 
 
 def select_chat(

@@ -1,0 +1,164 @@
+import asyncio
+from collections.abc import Awaitable
+from datetime import UTC, datetime, timedelta
+from random import Random
+
+import pytest
+
+from gurtbot.core.database import Sessions
+from gurtbot.features.chat.joining import JoinService
+from gurtbot.features.chat.repo import ChatRepo
+
+SERVER = 1
+CHANNEL = 5
+# Noon in Mountain Time.
+START = datetime(2026, 1, 10, 19, tzinfo=UTC)
+
+
+class FixedRandom(Random):
+    """Draws windows normally but always rolls the same number."""
+
+    roll = 0.0
+
+    def random(self) -> float:
+        return self.roll
+
+    # Without this, drawing whole numbers would use the fixed roll too and never end.
+    def getrandbits(self, k: int, /) -> int:
+        return super().getrandbits(k)
+
+
+class Room:
+    def __init__(self, sessions: Sessions, runner: asyncio.Runner) -> None:
+        self.now = START
+        self.rng = FixedRandom(1)
+        self.sessions = sessions
+        self._runner = runner
+        self.joining = self.make_joining()
+
+    def make_joining(self) -> JoinService:
+        return JoinService(self.sessions, lambda: self.now, self.rng)
+
+    def run[T](self, awaitable: Awaitable[T]) -> T:
+        async def wait() -> T:
+            return await awaitable
+
+        return self._runner.run(wait())
+
+    def go_online(self) -> datetime:
+        """Move to the start of a window and return when it ends."""
+        window = self.run(self.joining.get_windows(SERVER))[1]
+        self.now = window.starts_at
+        return window.ends_at
+
+    def joins(self, text: str = "gurt you up?", *, channel: int = CHANNEL) -> bool:
+        self.joining.hear(channel)
+        return self.run(
+            self.joining.should_join(
+                server_id=SERVER, channel_id=channel, text=text, is_to_someone_else=False
+            )
+        )
+
+    def reply(self, *, invited: bool) -> None:
+        self.run(self.joining.note_reply(SERVER, CHANNEL, invited=invited))
+
+
+@pytest.fixture
+def room(sessions: Sessions, runner: asyncio.Runner) -> Room:
+    return Room(sessions, runner)
+
+
+def test_windows_are_kept_for_the_day_and_then_redrawn(room: Room) -> None:
+    first = room.run(room.joining.get_windows(SERVER))
+    room.joining = room.make_joining()
+
+    assert room.run(room.joining.get_windows(SERVER)) == first
+    assert room.run(room.joining.get_windows(2)) != first
+    room.now += timedelta(days=1)
+    tomorrow = room.run(room.joining.get_windows(SERVER))
+    assert tomorrow[0].starts_at > first[-1].ends_at
+
+
+def test_gurt_only_joins_while_online(room: Room) -> None:
+    ends_at = room.go_online()
+
+    assert room.joins()
+    room.now = ends_at
+    assert not room.joins()
+
+
+def test_dice_decide(room: Room) -> None:
+    room.go_online()
+    room.rng.roll = 0.79
+    assert room.joins()
+    room.rng.roll = 0.80
+    assert not room.joins()
+
+
+def test_self_harm_talk_is_never_joined(room: Room) -> None:
+    room.go_online()
+
+    assert not room.joins("gurt this queue makes me wanna kms?")
+
+
+def test_ten_minutes_pass_between_joining_in_a_channel(room: Room) -> None:
+    room.go_online()
+    room.reply(invited=True)
+    assert room.joins()
+    room.reply(invited=False)
+    assert not room.joins()
+    assert room.joins(channel=6)
+
+    room.now += timedelta(minutes=10)
+    assert room.joins()
+
+
+def test_gurt_stays_until_the_chat_goes_quiet(room: Room) -> None:
+    ends_at = room.go_online()
+    room.now = ends_at - timedelta(minutes=1)
+    room.reply(invited=True)
+    for _ in range(3):
+        room.now += timedelta(minutes=9)
+        assert room.joins()
+        assert not room.joins(channel=6)
+
+    room.now += timedelta(minutes=11)
+    assert not room.joins()
+
+
+def test_ping_while_offline_does_not_bring_gurt_online(room: Room) -> None:
+    room.now = room.go_online()
+    room.reply(invited=True)
+
+    assert not room.joins()
+
+
+def test_gurt_leaves_at_night_even_from_a_busy_chat(room: Room) -> None:
+    ends_at = room.run(room.joining.get_windows(SERVER))[-1].ends_at
+    room.now = ends_at - timedelta(minutes=1)
+    room.reply(invited=True)
+    closes_at = datetime(2026, 1, 11, 10, tzinfo=UTC)
+    while room.now < closes_at - timedelta(minutes=5):
+        room.now += timedelta(minutes=5)
+        room.joining.hear(CHANNEL)
+    assert room.joins()
+
+    room.now = closes_at
+    assert not room.joins()
+
+
+def test_chance_falls_as_replies_run_out(room: Room) -> None:
+    room.go_online()
+
+    async def use_up(count: int) -> None:
+        async with room.sessions.begin() as session:
+            for _ in range(count):
+                await ChatRepo(session).add_call(SERVER, 1, room.now, is_invited=True)
+
+    room.rng.roll = 0.5
+    assert room.joins()
+    room.run(use_up(13))
+    assert not room.joins()
+    room.rng.roll = 0.0
+    room.run(use_up(12))
+    assert not room.joins()

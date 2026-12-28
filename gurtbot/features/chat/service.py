@@ -30,6 +30,7 @@ MAX_REPLY_LENGTH = 300
 EMOJI_CHANCE = 0.25
 OUT_OF_REPLIES = "💤"
 MAX_UNDOS = 5
+MAX_UNINVITED_PER_DAY = 25
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class ChatService:
         messages: Sequence[ChatMessage],
         target_id: int,
         earlier: Sequence[ChatMessage] = (),
+        is_invited: bool = True,
     ) -> Reply:
         """Decide what to say to a message, given the ones around it, oldest first."""
         async with self._sessions() as session:
@@ -98,6 +100,9 @@ class ChatService:
         if any(map(is_clearly_serious, texts)):
             await self._note_serious(server_id, channel_id)
             return NOTHING
+        is_dark = any(map(mentions_self_harm, texts))
+        if is_dark and not is_invited:
+            return NOTHING
 
         chat = select_chat(
             [message for message in messages if message.author_id not in hidden],
@@ -106,13 +111,15 @@ class ChatService:
         )
         if chat is None:
             return NOTHING
-        call_id = await self._start_call(server_id, person_id)
+        call_id = await self._start_call(server_id, person_id, is_invited=is_invited)
         if call_id is None:
             # Nothing judges this message, so a reaction could make light of something real.
-            if any(map(mentions_self_harm, texts)):
+            if is_dark or not is_invited:
                 return NOTHING
             return await self._say_out_of_replies(server_id, channel_id, person_id)
-        instructions = build_instructions(await self.get_personality(server_id))
+        instructions = build_instructions(
+            await self.get_personality(server_id), is_invited=is_invited
+        )
         answer = await self._ai.ask(instructions, format_chat(chat))
         async with self._sessions.begin() as session:
             if answer is None:
@@ -136,21 +143,31 @@ class ChatService:
         keeps_emoji = not text or self._roll() < EMOJI_CHANCE
         return Reply(text, answer.emoji if keeps_emoji else "")
 
-    async def _start_call(self, server_id: int, person_id: int) -> int | None:
+    async def _start_call(self, server_id: int, person_id: int, *, is_invited: bool) -> int | None:
         """Count a call before it's made, or return None if a limit is reached."""
         now = self._now()
         async with self._sessions.begin() as session:
             repo = ChatRepo(session)
             await repo.lock_server(server_id)
             await repo.delete_calls_before(now - MONTH)
-            by_person = await repo.list_call_times(server_id, person_id, after=now - DAY)
             by_everyone = await repo.list_call_times(server_id, after=now - DAY)
-            if not (PERSON_PACE.allows(by_person, now) and SERVER_PACE.allows(by_everyone, now)):
+            if not SERVER_PACE.allows(by_everyone, now):
+                return None
+            # Joining in uninvited doesn't use up anyone's own replies.
+            alike = await repo.list_call_times(
+                server_id,
+                person_id if is_invited else None,
+                after=now - DAY,
+                is_invited=is_invited,
+            )
+            if is_invited and not PERSON_PACE.allows(alike, now):
+                return None
+            if not is_invited and count_today(alike, now) >= MAX_UNINVITED_PER_DAY:
                 return None
             if await repo.sum_costs(after=now - MONTH) >= MONTHLY_BUDGET:
                 logger.warning("The monthly chat budget is used up")
                 return None
-            return await repo.add_call(server_id, person_id, now)
+            return await repo.add_call(server_id, person_id, now, is_invited=is_invited)
 
     async def _say_out_of_replies(self, server_id: int, channel_id: int, person_id: int) -> Reply:
         """React once, then stay silent until there could be a reply again."""
@@ -168,12 +185,14 @@ class ChatService:
             channel = await ChatRepo(session).lock_channel(server_id, channel_id)
             channel.serious_until = self._now() + SERIOUS_TIME
 
-    async def can_answer(self, server_id: int, channel_id: int, person_id: int) -> bool:
+    async def can_answer(
+        self, server_id: int, channel_id: int, person_id: int, *, is_invited: bool = True
+    ) -> bool:
         """Return whether someone may get an answer in a channel, apart from the limits."""
         if not await self.is_on(server_id):
             return False
         state = await self.get_channel_state(server_id, channel_id)
-        if not state.is_on or state.is_quiet:
+        if not (state.is_on and not state.is_quiet if is_invited else state.allows_uninvited):
             return False
         async with self._sessions() as session:
             return person_id not in await ChatRepo(session).list_opted_out(server_id)

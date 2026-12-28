@@ -19,13 +19,20 @@ class Pace:
         """Return whether there can be another reply, given those since a day ago, oldest first."""
         if count_today(replies, now) >= self.daily:
             return False
-        # How long it takes until the whole burst is available again.
+        return self._get_recovery(replies, now) <= self.refill * (self.burst - 1)
+
+    def get_fullness(self, replies: Sequence[datetime], now: datetime) -> float:
+        """Return how much of the burst is left, from 0 to 1."""
+        return 1 - self._get_recovery(replies, now) / (self.refill * self.burst)
+
+    def _get_recovery(self, replies: Sequence[datetime], now: datetime) -> timedelta:
+        """Return how long it takes until the whole burst is available again."""
         recovery = timedelta()
         last = replies[0] if replies else now
         for replied_at in replies:
             recovery = max(recovery - (replied_at - last), timedelta()) + self.refill
             last = replied_at
-        return recovery - (now - last) <= self.refill * (self.burst - 1)
+        return max(recovery - (now - last), timedelta())
 
 
 def count_today(replies: Sequence[datetime], now: datetime) -> int:

@@ -8,6 +8,7 @@ from gurtbot.core.bot import GurtBot
 from gurtbot.core.errors import handle_interaction_error
 from gurtbot.core.views import TemporaryView
 from gurtbot.features.chat.cog import TalkChannel, get_server
+from gurtbot.features.chat.joining import JoinService
 from gurtbot.features.chat.pacing import SERVER_PACE
 from gurtbot.features.chat.service import ChatService
 
@@ -18,8 +19,9 @@ MAX_PERSONALITY_LENGTH = 4000
 
 @app_commands.default_permissions(administrator=True)
 class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gurt talks"):
-    def __init__(self, service: ChatService) -> None:
+    def __init__(self, service: ChatService, joining: JoinService) -> None:
         self._service = service
+        self._joining = joining
 
     # The default permissions only hide the commands, and servers can override them.
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
@@ -43,11 +45,18 @@ class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gu
 
     @app_commands.command(description="Show whether chatting is on and how much it's used")
     async def status(self, interaction: discord.Interaction[GurtBot]) -> None:
-        status = await self._service.get_status(get_server(interaction).id)
+        server_id = get_server(interaction).id
+        status = await self._service.get_status(server_id)
+        windows = " · ".join(
+            f"{discord.utils.format_dt(window.starts_at, 't')}–"
+            f"{discord.utils.format_dt(window.ends_at, 't')}"
+            for window in await self._joining.get_windows(server_id)
+        )
         await interaction.response.send_message(
             f"Chatting is {'on' if status.is_on else 'off'}. "
             f"Replies today: {status.replies_today} of {SERVER_PACE.daily}. "
-            f"Cost in the last 30 days: about ${status.cost:.3f}.",
+            f"Cost in the last 30 days: about ${status.cost:.3f}.\n"
+            f"Joins in without a ping today: {windows}",
             ephemeral=True,
         )
 

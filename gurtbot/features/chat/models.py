@@ -48,8 +48,20 @@ class ChatCall(Base):
     server_id: Mapped[int] = mapped_column(BigInteger)
     person_id: Mapped[int] = mapped_column(BigInteger)
     called_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Whether someone pinged Gurt, instead of Gurt joining in by itself.
+    is_invited: Mapped[bool] = mapped_column(default=True, server_default=true())
     # In billionths of a dollar.
     cost: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+
+
+class ChatOnlineTime(Base):
+    """A time in which Gurt may join chats without being pinged."""
+
+    __tablename__ = "chat_online_times"
+
+    server_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class ChatPersonality(Base):

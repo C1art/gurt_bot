@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gurtbot.features.chat.models import (
     ChatCall,
     ChatChannel,
+    ChatOnlineTime,
     ChatOptOut,
     ChatPersonality,
     ChatServer,
@@ -65,11 +66,18 @@ class ChatRepo:
             )
         )
 
-    async def add_call(self, server_id: int, person_id: int, called_at: datetime) -> int:
+    async def add_call(
+        self, server_id: int, person_id: int, called_at: datetime, *, is_invited: bool
+    ) -> int:
         """Return the call's ID."""
         query = (
             insert(ChatCall)
-            .values(server_id=server_id, person_id=person_id, called_at=called_at)
+            .values(
+                server_id=server_id,
+                person_id=person_id,
+                called_at=called_at,
+                is_invited=is_invited,
+            )
             .returning(ChatCall.id)
         )
         return (await self._session.scalars(query)).one()
@@ -86,7 +94,12 @@ class ChatRepo:
         await self._session.execute(delete(ChatCall).where(ChatCall.called_at < time))
 
     async def list_call_times(
-        self, server_id: int, person_id: int | None = None, *, after: datetime
+        self,
+        server_id: int,
+        person_id: int | None = None,
+        *,
+        after: datetime,
+        is_invited: bool | None = None,
     ) -> Sequence[datetime]:
         """Return when one person, or everyone, got an answer, oldest first."""
         query = select(ChatCall.called_at).where(
@@ -94,6 +107,8 @@ class ChatRepo:
         )
         if person_id is not None:
             query = query.where(ChatCall.person_id == person_id)
+        if is_invited is not None:
+            query = query.where(ChatCall.is_invited == is_invited)
         return (await self._session.scalars(query.order_by(ChatCall.called_at))).all()
 
     async def sum_costs(self, server_id: int | None = None, *, after: datetime) -> int:
@@ -102,6 +117,24 @@ class ChatRepo:
         if server_id is not None:
             query = query.where(ChatCall.server_id == server_id)
         return int((await self._session.scalars(query)).one())
+
+    async def list_online_times(
+        self, server_id: int, *, after: datetime
+    ) -> Sequence[ChatOnlineTime]:
+        query = (
+            select(ChatOnlineTime)
+            .where(ChatOnlineTime.server_id == server_id, ChatOnlineTime.starts_at >= after)
+            .order_by(ChatOnlineTime.starts_at)
+        )
+        return (await self._session.scalars(query)).all()
+
+    def add_online_times(self, times: Sequence[ChatOnlineTime]) -> None:
+        self._session.add_all(times)
+
+    async def delete_online_times(self, server_id: int) -> None:
+        await self._session.execute(
+            delete(ChatOnlineTime).where(ChatOnlineTime.server_id == server_id)
+        )
 
     def add_personality(self, personality: ChatPersonality) -> None:
         self._session.add(personality)

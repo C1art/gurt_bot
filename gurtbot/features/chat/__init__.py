@@ -5,6 +5,7 @@ from gurtbot.core.config import get_anthropic_api_key
 from gurtbot.features.chat.admin_cog import GurtAdmin
 from gurtbot.features.chat.ai import create_haiku
 from gurtbot.features.chat.cog import Gurt
+from gurtbot.features.chat.joining import JoinService
 from gurtbot.features.chat.service import ChatService
 
 logger = logging.getLogger(__name__)
@@ -17,5 +18,6 @@ async def setup(bot: GurtBot) -> None:
         return
     ai = create_haiku(api_key)
     service = ChatService(bot.sessions, ai)
-    await bot.add_cog(Gurt(bot, service, on_unload=ai.close))
-    await bot.add_cog(GurtAdmin(service))
+    joining = JoinService(bot.sessions)
+    await bot.add_cog(Gurt(bot, service, joining, on_unload=ai.close))
+    await bot.add_cog(GurtAdmin(service, joining))

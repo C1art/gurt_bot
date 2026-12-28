@@ -61,13 +61,17 @@ def make_reply_to(author: MagicMock, **details: Any) -> MagicMock:
     )
 
 
-def make_cog(reply: Reply = NOTHING, *, can_answer: bool = True) -> tuple[Gurt, MagicMock]:
+def make_cog(
+    reply: Reply = NOTHING, *, can_answer: bool = True, joins: bool = False
+) -> tuple[Gurt, MagicMock]:
     service = MagicMock(
         respond=AsyncMock(return_value=reply),
         can_answer=AsyncMock(return_value=can_answer),
         get_channel_state=AsyncMock(return_value=ChannelState()),
     )
-    return Gurt(MagicMock(user=ME), service, AsyncMock()), service
+    joining = MagicMock(should_join=AsyncMock(return_value=joins), note_reply=AsyncMock())
+    service.joining = joining
+    return Gurt(MagicMock(user=ME), service, joining, AsyncMock()), service
 
 
 def make_interaction(*, admin: bool = True) -> MagicMock:
@@ -174,7 +178,7 @@ def test_threads_use_the_settings_of_their_channel() -> None:
 
     asyncio.run(cog.on_message(message))
 
-    service.can_answer.assert_awaited_once_with(10, 5, 2)
+    service.can_answer.assert_awaited_once_with(10, 5, 2, is_invited=True)
     assert service.respond.await_args.kwargs["channel_id"] == 5
 
 
@@ -192,6 +196,52 @@ def test_messages_during_an_answer_get_one_combined_answer() -> None:
     asyncio.run(cog.on_message(first))
 
     assert [call.kwargs["target_id"] for call in service.respond.await_args_list] == [1, 3]
+
+
+@pytest.mark.parametrize("joins", [True, False])
+def test_name_without_a_ping_only_sometimes_gets_an_answer(joins: bool) -> None:
+    message = make_message(text="gurt you up?", mentions=[])
+    cog, service = make_cog(Reply("no"), joins=joins)
+
+    asyncio.run(cog.on_message(message))
+
+    assert message.channel.send.await_count == joins
+    assert service.can_answer.await_args.kwargs == {"is_invited": False}
+    if joins:
+        assert service.respond.await_args.kwargs["is_invited"] is False
+        service.joining.note_reply.assert_awaited_once_with(10, 5, invited=False)
+
+
+def test_ordinary_messages_are_only_heard() -> None:
+    cog, service = make_cog(joins=True)
+
+    asyncio.run(cog.on_message(make_message(mentions=[])))
+
+    service.joining.hear.assert_called_once_with(5)
+    service.can_answer.assert_not_awaited()
+    service.respond.assert_not_awaited()
+
+
+def test_silence_does_not_count_as_a_reply() -> None:
+    cog, service = make_cog(NOTHING)
+
+    asyncio.run(cog.on_message(make_message()))
+
+    service.joining.note_reply.assert_not_awaited()
+
+
+def test_joining_in_never_replaces_a_ping() -> None:
+    ping, by_name = make_message(1), make_message(2, "gurt you up?", mentions=[])
+    cog, service = make_cog(joins=True)
+
+    async def respond(**_: object) -> Reply:
+        await cog.on_message(by_name)
+        return NOTHING
+
+    service.respond.side_effect = respond
+    asyncio.run(cog.on_message(ping))
+
+    assert [call.kwargs["target_id"] for call in service.respond.await_args_list] == [1]
 
 
 def test_history_is_oldest_first_and_uses_gurts_short_name() -> None:
@@ -292,7 +342,7 @@ def test_channel_overview_hides_what_the_person_cannot_see() -> None:
 
 
 def test_admin_commands_need_an_admin() -> None:
-    cog = GurtAdmin(MagicMock())
+    cog = GurtAdmin(MagicMock(), MagicMock())
 
     assert asyncio.run(cog.interaction_check(make_interaction()))
     with pytest.raises(discord.app_commands.MissingPermissions):
