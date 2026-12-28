@@ -3,6 +3,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from gurtbot.features.chat.scoring import Cue
+
 MAX_TARGET_LENGTH = 600
 MAX_MESSAGE_LENGTH = 300
 MAX_CHAT_LENGTH = 2500
@@ -14,10 +16,19 @@ _FOLDER = Path(__file__).parent
 DEFAULT_PERSONALITY = (_FOLDER / "personality.txt").read_text(encoding="utf-8").strip()
 _RULES = (_FOLDER / "rules.txt").read_text(encoding="utf-8").strip()
 
-_UNINVITED = (
-    "This time nobody pinged you: the message only has your name in it. If they're talking to "
-    "you, or it's a jab at you, answer as usual. If they only mention you in passing, say nothing."
-)
+_HINTS = {
+    Cue.PING: "",
+    Cue.NAME: (
+        "\n\nThis time nobody pinged you: the message only has your name in it. If they're talking "
+        "to you, or it's a jab at you, answer as usual. If they only mention you in passing, say "
+        "nothing."
+    ),
+    Cue.FOLLOW_UP: (
+        "\n\nThis time nobody pinged you or said your name, but you were just part of this chat. "
+        "If the message carries on with you, answer as usual. If it's meant for someone else, or "
+        "there's nothing left to say, say nothing."
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -44,9 +55,8 @@ class Chat:
         return [*self.earlier, *self.recent]
 
 
-def build_instructions(personality: str, *, is_invited: bool = True) -> str:
-    instructions = _RULES.replace("{personality}", personality)
-    return instructions if is_invited else f"{instructions}\n\n{_UNINVITED}"
+def build_instructions(personality: str, cue: Cue = Cue.PING) -> str:
+    return _RULES.replace("{personality}", personality) + _HINTS[cue]
 
 
 def select_chat(

@@ -1,6 +1,6 @@
 import pytest
 
-from gurtbot.features.chat.scoring import get_join_chance
+from gurtbot.features.chat.scoring import get_follow_up_chance, get_join_chance
 
 
 @pytest.mark.parametrize(
@@ -35,3 +35,26 @@ def test_chance_depends_on_the_chat_and_stays_within_bounds() -> None:
     assert score("gurt you up?", to_other=True) == 0.50
     assert score("i like gurt a lot", to_other=True) == 0.05
     assert score("gurt you up?", spoke=True) == 0.90
+
+
+@pytest.mark.parametrize(
+    ("text", "same_person", "others_spoke", "follow_ups", "chance"),
+    [
+        ("what", True, False, 0, 0.85),
+        ("do you know where the kennedy space center is", True, False, 0, 0.85),
+        ("wdym", True, False, 2, 0.65),
+        ("ok cool", True, False, 0, 0.50),
+        ("ok cool", True, True, 0, 0.25),
+        ("ok cool", False, True, 0, 0.20),
+        ("what", False, True, 0, 0.55),
+        ("ok cool", True, False, 9, 0.05),
+    ],
+)
+def test_follow_up_chance_depends_on_the_conversation(
+    text: str, same_person: bool, others_spoke: bool, follow_ups: int, chance: float
+) -> None:
+    result = get_follow_up_chance(
+        text, is_same_person=same_person, others_spoke=others_spoke, follow_ups=follow_ups
+    )
+
+    assert result == chance

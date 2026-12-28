@@ -18,6 +18,7 @@ from gurtbot.features.chat.prompt import (
     select_chat,
 )
 from gurtbot.features.chat.repo import ChatRepo
+from gurtbot.features.chat.scoring import Cue
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ class ChatService:
         messages: Sequence[ChatMessage],
         target_id: int,
         earlier: Sequence[ChatMessage] = (),
-        is_invited: bool = True,
+        cue: Cue = Cue.PING,
     ) -> Reply:
         """Decide what to say to a message, given the ones around it, oldest first."""
         async with self._sessions() as session:
@@ -101,7 +102,7 @@ class ChatService:
             await self._note_serious(server_id, channel_id)
             return NOTHING
         is_dark = any(map(mentions_self_harm, texts))
-        if is_dark and not is_invited:
+        if is_dark and cue is not Cue.PING:
             return NOTHING
 
         chat = select_chat(
@@ -111,15 +112,13 @@ class ChatService:
         )
         if chat is None:
             return NOTHING
-        call_id = await self._start_call(server_id, person_id, is_invited=is_invited)
+        call_id = await self._start_call(server_id, person_id, cue)
         if call_id is None:
             # Nothing judges this message, so a reaction could make light of something real.
-            if is_dark or not is_invited:
+            if is_dark or cue is not Cue.PING:
                 return NOTHING
             return await self._say_out_of_replies(server_id, channel_id, person_id)
-        instructions = build_instructions(
-            await self.get_personality(server_id), is_invited=is_invited
-        )
+        instructions = build_instructions(await self.get_personality(server_id), cue)
         answer = await self._ai.ask(instructions, format_chat(chat))
         async with self._sessions.begin() as session:
             if answer is None:
@@ -143,9 +142,11 @@ class ChatService:
         keeps_emoji = not text or self._roll() < EMOJI_CHANCE
         return Reply(text, answer.emoji if keeps_emoji else "")
 
-    async def _start_call(self, server_id: int, person_id: int, *, is_invited: bool) -> int | None:
+    async def _start_call(self, server_id: int, person_id: int, cue: Cue) -> int | None:
         """Count a call before it's made, or return None if a limit is reached."""
         now = self._now()
+        # Someone who keeps talking to Gurt uses their own replies, with or without a ping.
+        is_invited = cue is not Cue.NAME
         async with self._sessions.begin() as session:
             repo = ChatRepo(session)
             await repo.lock_server(server_id)

@@ -8,6 +8,7 @@ from gurtbot.core.database import Sessions
 from gurtbot.core.errors import UserError
 from gurtbot.features.chat.ai import Answer
 from gurtbot.features.chat.prompt import DEFAULT_PERSONALITY, ChatMessage
+from gurtbot.features.chat.scoring import Cue
 from gurtbot.features.chat.service import (
     MAX_UNINVITED_PER_DAY,
     MONTHLY_BUDGET,
@@ -61,7 +62,7 @@ class Room:
         person: int = SAM,
         server: int = SERVER,
         before: tuple[int, str] | None = None,
-        invited: bool = True,
+        cue: Cue = Cue.PING,
     ) -> Reply:
         messages = [ChatMessage(1, before[0], "alex", before[1], self.now)] if before else []
         messages.append(ChatMessage(2, person, "sam", text, self.now))
@@ -72,7 +73,7 @@ class Room:
                 person_id=person,
                 messages=messages,
                 target_id=2,
-                is_invited=invited,
+                cue=cue,
             )
         )
 
@@ -243,7 +244,7 @@ def test_problem_with_the_ai_is_silent_and_uses_nothing_up(room: Room) -> None:
 
 def test_joining_in_uses_the_servers_replies_but_not_the_persons(room: Room) -> None:
     for _ in range(8):
-        assert room.say(invited=False).text
+        assert room.say(cue=Cue.NAME).text
     for _ in range(8):
         assert room.say().text
 
@@ -253,16 +254,16 @@ def test_joining_in_uses_the_servers_replies_but_not_the_persons(room: Room) -> 
 
 def test_joining_in_has_its_own_daily_limit_and_ends_silently(room: Room) -> None:
     for _ in range(MAX_UNINVITED_PER_DAY):
-        assert room.say(invited=False).text
+        assert room.say(cue=Cue.NAME).text
         room.now += timedelta(minutes=15)
 
-    assert room.say(invited=False) == NOTHING
+    assert room.say(cue=Cue.NAME) == NOTHING
     assert room.say().text
 
 
 def test_joining_in_stays_out_of_self_harm_talk_and_serious_channels(room: Room) -> None:
     before = (ALEX, "this queue is so long im gonna kms")
-    assert room.say("gurt you up?", before=before, invited=False) == NOTHING
+    assert room.say("gurt you up?", before=before, cue=Cue.NAME) == NOTHING
     assert not room.ai.asked
     assert room.say("gurt you up?", before=before).text
 
@@ -272,9 +273,18 @@ def test_joining_in_stays_out_of_self_harm_talk_and_serious_channels(room: Room)
     assert not room.run(room.service.can_answer(SERVER, CHANNEL, SAM, is_invited=False))
 
 
+def test_follow_ups_use_the_persons_replies_and_end_silently(room: Room) -> None:
+    for _ in range(4):
+        assert room.say().text
+        assert room.say(cue=Cue.FOLLOW_UP).text
+
+    assert room.say(cue=Cue.FOLLOW_UP) == NOTHING
+    assert room.say() == Reply(emoji="💤")
+
+
 def test_ai_is_told_when_nobody_pinged(room: Room) -> None:
     room.say()
-    room.say(invited=False)
+    room.say(cue=Cue.NAME)
 
     (pinged, _), (joining, _) = room.ai.asked
     assert "nobody pinged you" not in pinged

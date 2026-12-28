@@ -1,6 +1,7 @@
 import logging
 import random
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from gurtbot.core.database import Sessions
@@ -9,7 +10,7 @@ from gurtbot.features.chat.models import ChatOnlineTime
 from gurtbot.features.chat.pacing import DAY, SERVER_PACE
 from gurtbot.features.chat.repo import ChatRepo
 from gurtbot.features.chat.schedule import Window, draw_windows, get_day
-from gurtbot.features.chat.scoring import get_join_chance
+from gurtbot.features.chat.scoring import Cue, get_follow_up_chance, get_join_chance
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,18 @@ UNINVITED_BREAK = timedelta(minutes=10)
 # A chat without messages for this long is over.
 QUIET_TIME = timedelta(minutes=10)
 FORCED_TIME = timedelta(minutes=5)
+
+
+@dataclass
+class Talk:
+    """What happened in a channel since Gurt last said something there."""
+
+    spoke_at: datetime
+    # Whom Gurt answered.
+    person_id: int
+    others_spoke: bool = False
+    # How many answers in a row were to messages without a ping or the name.
+    follow_ups: int = 0
 
 
 class JoinService:
@@ -33,7 +46,7 @@ class JoinService:
         self._now = now
         self._rng = rng or random.Random()
         # All by channel. Losing these in a restart at most makes Gurt join once more or less.
-        self._spoke_at: dict[int, datetime] = {}
+        self._talks: dict[int, Talk] = {}
         self._joined_at: dict[int, datetime] = {}
         # The latest message of each chat that Gurt took part in while online.
         self._active_at: dict[int, datetime] = {}
@@ -49,8 +62,11 @@ class JoinService:
         until = self._forced_until.get(server_id)
         return until is not None and self._now() < until
 
-    def hear(self, channel_id: int) -> None:
-        """Keep track of whether a chat that Gurt is part of is still going."""
+    def hear(self, channel_id: int, person_id: int) -> None:
+        """Keep track of the chats that Gurt is part of."""
+        talk = self._talks.get(channel_id)
+        if talk and person_id != talk.person_id:
+            talk.others_spoke = True
         last = self._active_at.get(channel_id)
         if last is None:
             return
@@ -59,28 +75,53 @@ class JoinService:
         else:
             self._active_at[channel_id] = self._now()
 
-    async def note_reply(self, server_id: int, channel_id: int, *, invited: bool) -> None:
+    def is_talking(self, channel_id: int) -> bool:
+        """Return whether Gurt just said something in a channel."""
+        talk = self._talks.get(channel_id)
+        return talk is not None and self._now() - talk.spoke_at <= RECENTLY
+
+    async def note_reply(self, server_id: int, channel_id: int, person_id: int, cue: Cue) -> None:
         now = self._now()
-        self._spoke_at[channel_id] = now
-        if not invited:
+        last = self._talks.get(channel_id)
+        follow_ups = last.follow_ups + 1 if last and cue is Cue.FOLLOW_UP else 0
+        self._talks[channel_id] = Talk(now, person_id, follow_ups=follow_ups)
+        if cue is not Cue.PING:
             self._joined_at[channel_id] = now
         if await self._is_scheduled(server_id, channel_id):
             self._active_at[channel_id] = now
 
     async def should_join(
-        self, *, server_id: int, channel_id: int, text: str, is_to_someone_else: bool
+        self,
+        *,
+        server_id: int,
+        channel_id: int,
+        person_id: int,
+        text: str,
+        is_to_someone_else: bool,
+        cue: Cue,
     ) -> bool:
         now = self._now()
-        chance = get_join_chance(
-            text,
-            spoke_recently=now - self._spoke_at.get(channel_id, now - DAY) <= RECENTLY,
-            is_to_someone_else=is_to_someone_else,
-        )
+        is_talking = self.is_talking(channel_id)
+        if cue is Cue.NAME:
+            chance = get_join_chance(
+                text, spoke_recently=is_talking, is_to_someone_else=is_to_someone_else
+            )
+        elif is_talking and not is_to_someone_else:
+            talk = self._talks[channel_id]
+            chance = get_follow_up_chance(
+                text,
+                is_same_person=person_id == talk.person_id,
+                others_spoke=talk.others_spoke,
+                follow_ups=talk.follow_ups,
+            )
+        else:
+            return False
         if not chance or mentions_self_harm(text):
             return False
         joined_at = self._joined_at.get(channel_id, now - DAY)
-        # During a test, the break would allow only one try per channel.
-        if now - joined_at < UNINVITED_BREAK and not self._is_forced(server_id):
+        # The break is between conversations. During a test, it would allow only one try.
+        has_break = not is_talking and not self._is_forced(server_id)
+        if has_break and now - joined_at < UNINVITED_BREAK:
             reason = "joined recently"
         elif not await self.is_online(server_id, channel_id):
             reason = "offline"
@@ -91,7 +132,8 @@ class JoinService:
             chance *= SERVER_PACE.get_fullness(replies, now)
             reason = "joining" if self._rng.random() < chance else "not this time"
         logger.info(
-            "Name seen: server=%s channel=%s chance=%.0f%%: %s",
+            "Seen a %s: server=%s channel=%s chance=%.0f%%: %s",
+            cue.value,
             server_id,
             channel_id,
             chance * 100,

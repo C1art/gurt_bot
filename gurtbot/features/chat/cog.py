@@ -11,7 +11,7 @@ from discord.ext import commands
 from gurtbot.core.bot import GurtBot
 from gurtbot.features.chat.joining import JoinService
 from gurtbot.features.chat.prompt import ChatMessage
-from gurtbot.features.chat.scoring import has_name
+from gurtbot.features.chat.scoring import Cue, has_name
 from gurtbot.features.chat.service import NOTHING, ChannelState, ChatService, Reply
 
 logger = logging.getLogger(__name__)
@@ -45,7 +45,7 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
         self._on_unload = on_unload
         # Channels where an answer is being made, and the newest message waiting for one.
         self._busy: set[int] = set()
-        self._waiting: dict[int, discord.Message] = {}
+        self._waiting: dict[int, tuple[discord.Message, Cue]] = {}
 
     async def cog_load(self) -> None:
         self._bot.reply_checks.append(self.allows_automatic_reply)
@@ -71,18 +71,19 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
         if message.author.bot or message.webhook_id or message.guild is None:
             return
         channel_id = message.channel.id
-        self._joining.hear(channel_id)
-        if not await self._may_answer(message, message.guild.id):
+        self._joining.hear(channel_id, message.author.id)
+        cue = self._get_cue(message)
+        if cue is None or not await self._may_answer(message, message.guild.id, cue):
             return
 
-        self._waiting[channel_id] = message
+        self._waiting[channel_id] = message, cue
         if channel_id in self._busy:
             return
         self._busy.add(channel_id)
         try:
             while channel_id in self._waiting:
                 await asyncio.sleep(WAIT_SECONDS)
-                await self._answer(self._waiting.pop(channel_id), message.guild.id)
+                await self._answer(*self._waiting.pop(channel_id), message.guild.id)
         except discord.Forbidden as error:
             logger.warning(
                 "Not allowed to chat: server=%s channel=%s (%s)",
@@ -97,24 +98,31 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
             self._busy.discard(channel_id)
             self._waiting.pop(channel_id, None)
 
-    async def _may_answer(self, message: discord.Message, server_id: int) -> bool:
-        is_invited = self._is_for_gurt(message)
-        if not is_invited and not has_name(read_text(message)):
-            return False
+    def _get_cue(self, message: discord.Message) -> Cue | None:
+        if self._is_for_gurt(message):
+            return Cue.PING
+        text = read_text(message)
+        if has_name(text):
+            return Cue.NAME
+        return Cue.FOLLOW_UP if text and self._joining.is_talking(message.channel.id) else None
+
+    async def _may_answer(self, message: discord.Message, server_id: int, cue: Cue) -> bool:
         if not await self._service.can_answer(
             server_id,
             settings_channel_id(message.channel),
             message.author.id,
-            is_invited=is_invited,
+            is_invited=cue is Cue.PING,
         ):
             return False
-        if is_invited:
+        if cue is Cue.PING:
             return True
         joins = await self._joining.should_join(
             server_id=server_id,
             channel_id=message.channel.id,
+            person_id=message.author.id,
             text=read_text(message),
-            is_to_someone_else=_get_replied_to(message) is not None,
+            is_to_someone_else=bool(message.mentions) or _get_replied_to(message) is not None,
+            cue=cue,
         )
         # Never takes the place of a ping that's already being answered.
         return joins and message.channel.id not in self._busy
@@ -128,10 +136,9 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
             me in message.mentions or (replied_to is not None and replied_to.author.id == me.id)
         )
 
-    async def _answer(self, message: discord.Message, server_id: int) -> None:
+    async def _answer(self, message: discord.Message, cue: Cue, server_id: int) -> None:
         history = [found async for found in message.channel.history(limit=HISTORY_LENGTH)]
         replied_to = _get_replied_to(message)
-        is_invited = self._is_for_gurt(message)
         reply = await self._service.respond(
             server_id=server_id,
             channel_id=settings_channel_id(message.channel),
@@ -139,11 +146,11 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
             messages=self._read(history[::-1]),
             target_id=message.id,
             earlier=self._read([replied_to] if replied_to else []),
-            is_invited=is_invited,
+            cue=cue,
         )
         await _post(message, reply)
         if reply != NOTHING:
-            await self._joining.note_reply(server_id, message.channel.id, invited=is_invited)
+            await self._joining.note_reply(server_id, message.channel.id, message.author.id, cue)
 
     def _read(self, messages: Sequence[discord.Message]) -> list[ChatMessage]:
         return [

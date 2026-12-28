@@ -12,6 +12,7 @@ from gurtbot.features.chat import cog as cog_module
 from gurtbot.features.chat.admin_cog import GurtAdmin, PersonalityForm, ResetView
 from gurtbot.features.chat.cog import Gurt, describe_channels, read_text
 from gurtbot.features.chat.schedule import Window
+from gurtbot.features.chat.scoring import Cue
 from gurtbot.features.chat.service import NOTHING, ChannelState, Reply, Status
 
 ME = MagicMock(id=99, display_name="GurtBot Dev")
@@ -64,7 +65,11 @@ def make_reply_to(author: MagicMock, **details: Any) -> MagicMock:
 
 
 def make_cog(
-    reply: Reply = NOTHING, *, can_answer: bool = True, joins: bool = False
+    reply: Reply = NOTHING,
+    *,
+    can_answer: bool = True,
+    joins: bool = False,
+    is_talking: bool = False,
 ) -> tuple[Gurt, MagicMock]:
     service = MagicMock(
         respond=AsyncMock(return_value=reply),
@@ -72,6 +77,7 @@ def make_cog(
         get_channel_state=AsyncMock(return_value=ChannelState()),
     )
     joining = MagicMock(should_join=AsyncMock(return_value=joins), note_reply=AsyncMock())
+    joining.is_talking.return_value = is_talking
     service.joining = joining
     return Gurt(MagicMock(user=ME), service, joining, AsyncMock()), service
 
@@ -210,8 +216,8 @@ def test_name_without_a_ping_only_sometimes_gets_an_answer(joins: bool) -> None:
     assert message.channel.send.await_count == joins
     assert service.can_answer.await_args.kwargs == {"is_invited": False}
     if joins:
-        assert service.respond.await_args.kwargs["is_invited"] is False
-        service.joining.note_reply.assert_awaited_once_with(10, 5, invited=False)
+        assert service.respond.await_args.kwargs["cue"] is Cue.NAME
+        service.joining.note_reply.assert_awaited_once_with(10, 5, 2, Cue.NAME)
 
 
 def test_ordinary_messages_are_only_heard() -> None:
@@ -219,9 +225,32 @@ def test_ordinary_messages_are_only_heard() -> None:
 
     asyncio.run(cog.on_message(make_message(mentions=[])))
 
-    service.joining.hear.assert_called_once_with(5)
+    service.joining.hear.assert_called_once_with(5, 2)
     service.can_answer.assert_not_awaited()
     service.respond.assert_not_awaited()
+
+
+@pytest.mark.parametrize("joins", [True, False])
+def test_conversation_can_go_on_without_the_name(joins: bool) -> None:
+    message = make_message(text="what", mentions=[])
+    cog, service = make_cog(Reply("no"), joins=joins, is_talking=True)
+
+    asyncio.run(cog.on_message(message))
+
+    assert message.channel.send.await_count == joins
+    assert service.joining.should_join.await_args.kwargs["is_to_someone_else"] is False
+    if joins:
+        assert service.respond.await_args.kwargs["cue"] is Cue.FOLLOW_UP
+        service.joining.note_reply.assert_awaited_once_with(10, 5, 2, Cue.FOLLOW_UP)
+
+
+def test_message_that_mentions_someone_else_is_to_them() -> None:
+    message = make_message(text="@alex what", mentions=[MagicMock(id=3)])
+    cog, service = make_cog(is_talking=True)
+
+    asyncio.run(cog.on_message(message))
+
+    assert service.joining.should_join.await_args.kwargs["is_to_someone_else"] is True
 
 
 def test_silence_does_not_count_as_a_reply() -> None:

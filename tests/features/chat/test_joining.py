@@ -8,9 +8,12 @@ import pytest
 from gurtbot.core.database import Sessions
 from gurtbot.features.chat.joining import JoinService
 from gurtbot.features.chat.repo import ChatRepo
+from gurtbot.features.chat.scoring import Cue
 
 SERVER = 1
 CHANNEL = 5
+SAM = 2
+ALEX = 3
 # Noon in Mountain Time.
 START = datetime(2026, 1, 10, 19, tzinfo=UTC)
 
@@ -51,16 +54,32 @@ class Room:
         self.now = window.starts_at
         return window.ends_at
 
-    def joins(self, text: str = "gurt you up?", *, channel: int = CHANNEL) -> bool:
-        self.joining.hear(channel)
+    def joins(
+        self,
+        text: str = "gurt you up?",
+        *,
+        channel: int = CHANNEL,
+        person: int = SAM,
+        cue: Cue = Cue.NAME,
+        to_other: bool = False,
+    ) -> bool:
+        self.joining.hear(channel, person)
         return self.run(
             self.joining.should_join(
-                server_id=SERVER, channel_id=channel, text=text, is_to_someone_else=False
+                server_id=SERVER,
+                channel_id=channel,
+                person_id=person,
+                text=text,
+                is_to_someone_else=to_other,
+                cue=cue,
             )
         )
 
-    def reply(self, *, invited: bool) -> None:
-        self.run(self.joining.note_reply(SERVER, CHANNEL, invited=invited))
+    def follows_up(self, text: str = "what", *, person: int = SAM, to_other: bool = False) -> bool:
+        return self.joins(text, person=person, cue=Cue.FOLLOW_UP, to_other=to_other)
+
+    def reply(self, cue: Cue) -> None:
+        self.run(self.joining.note_reply(SERVER, CHANNEL, SAM, cue))
 
 
 @pytest.fixture
@@ -103,20 +122,61 @@ def test_self_harm_talk_is_never_joined(room: Room) -> None:
 
 def test_ten_minutes_pass_between_joining_in_a_channel(room: Room) -> None:
     room.go_online()
-    room.reply(invited=True)
+    room.reply(Cue.PING)
+    room.now += timedelta(minutes=3)
     assert room.joins()
-    room.reply(invited=False)
+    room.reply(Cue.NAME)
+    room.now += timedelta(minutes=3)
     assert not room.joins()
     assert room.joins(channel=6)
 
-    room.now += timedelta(minutes=10)
+    room.now += timedelta(minutes=7)
     assert room.joins()
+
+
+def test_gurt_keeps_talking_without_its_name(room: Room) -> None:
+    room.go_online()
+    assert not room.follows_up()
+    room.reply(Cue.NAME)
+    room.now += timedelta(minutes=2)
+    assert room.follows_up()
+    # The break is only between conversations.
+    assert room.joins("where did you go gurt?")
+    assert not room.follows_up(to_other=True)
+    assert not room.follows_up("kms")
+
+    room.now += timedelta(seconds=1)
+    assert not room.follows_up()
+
+
+def test_follow_ups_get_less_likely(room: Room) -> None:
+    room.go_online()
+    room.rng.roll = 0.5
+    room.reply(Cue.PING)
+    assert room.follows_up()
+    for _ in range(4):
+        room.reply(Cue.FOLLOW_UP)
+    assert not room.follows_up()
+    # Being addressed again starts over.
+    room.reply(Cue.NAME)
+    assert room.follows_up()
+
+    room.rng.roll = 0.6
+    assert not room.follows_up(person=ALEX)
+    assert not room.follows_up()
+
+
+def test_follow_ups_need_gurt_to_be_online(room: Room) -> None:
+    room.now = room.go_online()
+    room.reply(Cue.PING)
+
+    assert not room.follows_up()
 
 
 def test_gurt_stays_until_the_chat_goes_quiet(room: Room) -> None:
     ends_at = room.go_online()
     room.now = ends_at - timedelta(minutes=1)
-    room.reply(invited=True)
+    room.reply(Cue.PING)
     for _ in range(3):
         room.now += timedelta(minutes=9)
         assert room.joins()
@@ -128,7 +188,7 @@ def test_gurt_stays_until_the_chat_goes_quiet(room: Room) -> None:
 
 def test_ping_while_offline_does_not_bring_gurt_online(room: Room) -> None:
     room.now = room.go_online()
-    room.reply(invited=True)
+    room.reply(Cue.PING)
 
     assert not room.joins()
 
@@ -140,7 +200,7 @@ def test_admin_can_force_gurt_online_for_five_minutes(room: Room) -> None:
 
     assert room.joining.force_online(SERVER) == room.now + timedelta(minutes=5)
     assert room.joins()
-    room.reply(invited=False)
+    room.reply(Cue.NAME)
     assert room.joins()
     assert not room.run(room.joining.is_online(2, CHANNEL))
 
@@ -152,11 +212,11 @@ def test_admin_can_force_gurt_online_for_five_minutes(room: Room) -> None:
 def test_gurt_leaves_at_night_even_from_a_busy_chat(room: Room) -> None:
     ends_at = room.run(room.joining.get_windows(SERVER))[-1].ends_at
     room.now = ends_at - timedelta(minutes=1)
-    room.reply(invited=True)
+    room.reply(Cue.PING)
     closes_at = datetime(2026, 1, 11, 10, tzinfo=UTC)
     while room.now < closes_at - timedelta(minutes=5):
         room.now += timedelta(minutes=5)
-        room.joining.hear(CHANNEL)
+        room.joining.hear(CHANNEL, SAM)
     assert room.joins()
 
     room.now = closes_at
