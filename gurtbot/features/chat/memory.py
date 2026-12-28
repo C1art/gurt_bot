@@ -2,7 +2,7 @@ import logging
 import random
 import re
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -15,8 +15,10 @@ from gurtbot.features.chat.filters import is_clearly_serious
 from gurtbot.features.chat.memory_repo import MemoryRepo
 from gurtbot.features.chat.models import ChatMemory, ChatVisit
 from gurtbot.features.chat.notes import (
+    LEAD_TIME,
     MAX_NOTE_LENGTH,
     MAX_NOTES,
+    MAX_VISIT_TIME,
     NOTE_INSTRUCTIONS,
     QUIET_TIME,
     Transcript,
@@ -29,13 +31,11 @@ from gurtbot.features.chat.notes import (
 )
 from gurtbot.features.chat.pacing import MONTH, MONTHLY_BUDGET
 from gurtbot.features.chat.prompt import Chat, ChatMessage
-from gurtbot.features.chat.recall import Memory, Recall, pick_notes
+from gurtbot.features.chat.recall import Memory, Recall, get_words, pick_notes
 from gurtbot.features.chat.repo import ChatRepo
 
 logger = logging.getLogger(__name__)
 
-# When to stop waiting for a chat to go quiet.
-MAX_VISIT_TIME = timedelta(hours=2)
 
 MAX_KEPT_NOTES = 100
 MAX_KEPT_LAUGHS = 50
@@ -95,15 +95,27 @@ class MemoryService:
         # Recent replies by message ID. After a restart, laughs at older ones aren't noticed.
         self._watched: OrderedDict[int, WatchedReply] = OrderedDict()
 
-    async def recall(self, server_id: int, chat: Chat, hidden: set[int]) -> Recall:
-        """Return what's worth remembering for a chat. Hidden people are left out."""
+    async def recall(
+        self,
+        server_id: int,
+        chat: Chat,
+        hidden: set[int],
+        worn_out: Set[str] = frozenset(),
+        since: datetime | None = None,
+    ) -> Recall:
+        """Return what's worth remembering for a chat.
+
+        Leaves out hidden people, worn out words, and replies of Gurt's from before since.
+        """
         now = self._now()
         async with self._sessions() as session:
             memories = await _load(MemoryRepo(session), server_id)
         memories = [
             memory
             for memory in memories
-            if memory.used_at > now - UNUSED_TIME and not hidden & memory.people.keys()
+            if memory.used_at > now - UNUSED_TIME
+            and not hidden & memory.people.keys()
+            and not worn_out & get_words(f"{memory.text} {memory.reply or ''}")
         ]
         names = {message.author_id: message.name for message in chat.messages}
         notes = pick_notes(
@@ -113,7 +125,11 @@ class MemoryService:
             text=" ".join(message.text for message in chat.messages),
             limit=MAX_RECALLED_NOTES,
         )
-        laughs = [memory for memory in memories if memory.reply is not None]
+        laughs = [
+            memory
+            for memory in memories
+            if memory.reply is not None and (since is None or memory.created_at >= since)
+        ]
         laughs = self._rng.sample(laughs, min(len(laughs), RECALLED_LAUGHS))
         if used := [memory.id for memory in (*notes, *laughs)]:
             async with self._sessions.begin() as session:
@@ -175,6 +191,10 @@ class MemoryService:
         async with self._sessions() as session:
             return await MemoryRepo(session).list_due_visits(self._now())
 
+    def get_time(self, visit: ChatVisit) -> tuple[datetime, datetime]:
+        """Return from when until when a chat's messages are worth reading."""
+        return visit.started_at - LEAD_TIME, visit.started_at + MAX_VISIT_TIME
+
     async def drop_visit(self, channel_id: int) -> None:
         async with self._sessions.begin() as session:
             await MemoryRepo(session).delete_visit(channel_id)
@@ -182,7 +202,7 @@ class MemoryService:
     async def finish_visit(
         self, visit: ChatVisit, messages: Sequence[ChatMessage], gurt_id: int
     ) -> None:
-        """Write notes about a chat, given its latest messages, unless it's still going on."""
+        """Write notes about a chat, given the messages in its time, unless it's still going on."""
         now = self._now()
         quiet_at = messages[-1].sent_at + QUIET_TIME if messages else now
         if quiet_at > now and now - visit.started_at < MAX_VISIT_TIME:
@@ -192,10 +212,13 @@ class MemoryService:
         # Dropped first, so that a problem can't make Gurt pay for the same chat forever.
         await self.drop_visit(visit.channel_id)
 
-        messages = cut_visit(messages, visit.started_at)
+        messages = cut_visit(messages)
         if any(is_clearly_serious(message.text) for message in messages):
+            logger.info("No notes about a serious chat: channel=%s", visit.channel_id)
             return
-        if not await self._may_note(visit):
+        since = await self._find_note_start(visit)
+        if since is None:
+            logger.info("No notes, because chatting is off here: channel=%s", visit.channel_id)
             return
         async with self._sessions() as session:
             hidden = set(await ChatRepo(session).list_opted_out(visit.server_id))
@@ -204,11 +227,14 @@ class MemoryService:
             [
                 message
                 for message in messages
-                if message.author_id not in hidden and not is_private(message.text)
+                if message.sent_at >= since
+                and message.author_id not in hidden
+                and not is_private(message.text)
             ],
             gurt_id,
         )
         if transcript is None:
+            logger.info("No notes about a short chat: channel=%s", visit.channel_id)
             return
         old = pick_notes(
             [memory for memory in memories if memory.reply is None],
@@ -219,17 +245,19 @@ class MemoryService:
         )
         await self._write_notes(visit.server_id, transcript, old)
 
-    async def _may_note(self, visit: ChatVisit) -> bool:
-        now = self._now()
+    async def _find_note_start(self, visit: ChatVisit) -> datetime | None:
+        """Return from when on a chat may be noted, or None if it may not be at all."""
         async with self._sessions() as session:
             repo = ChatRepo(session)
             server = await repo.find_server(visit.server_id)
             channel = await repo.find_channel(visit.server_id, visit.settings_channel_id)
-        if server and not server.is_on:
-            return False
-        return channel is None or (
-            channel.is_on and (channel.serious_until is None or channel.serious_until <= now)
-        )
+        if (server and not server.is_on) or (channel and not channel.is_on):
+            return None
+        # Nothing from a serious conversation is remembered.
+        serious_until = channel.serious_until if channel else None
+        if serious_until is None:
+            return visit.started_at - LEAD_TIME
+        return serious_until if serious_until <= self._now() else None
 
     async def _write_notes(
         self, server_id: int, transcript: Transcript, old: Sequence[Memory]
@@ -254,7 +282,28 @@ class MemoryService:
                 await self._save_note(session, server_id, note, transcript.people, old_ids)
                 for note in notes
             ]
-        logger.info("Wrote %s notes: server=%s", sum(saved), server_id)
+        logger.info(
+            "Kept %s of %s notes about a chat%s: server=%s",
+            sum(saved),
+            len(answer.notes),
+            " that got serious" if answer.is_serious else "",
+            server_id,
+        )
+
+    async def remember(self, server_id: int, person_id: int, text: str, chat: Chat) -> None:
+        """Keep something that someone asked Gurt to remember."""
+        people = {
+            message.name: message.author_id
+            for message in (*chat.messages, chat.target)
+            if not message.is_gurt
+        }
+        async with self._sessions.begin() as session:
+            is_kept = await self._save_note(
+                session, server_id, Note(text), people, set(), asked_by=person_id
+            )
+        logger.info(
+            "%s a note someone asked for: server=%s", "Kept" if is_kept else "Dropped", server_id
+        )
 
     async def _save_note(
         self,
@@ -263,16 +312,22 @@ class MemoryService:
         note: Note,
         people: dict[str, int],
         old_ids: set[int],
+        asked_by: int | None = None,
     ) -> bool:
         text = " ".join(note.text.split())
-        if not text or len(text) > MAX_NOTE_LENGTH or is_private(text):
+        if not text or len(text) > MAX_NOTE_LENGTH:
             return False
         about = find_people(text, note.about, people)
+        text = link_names(text, about)
+        # Checked without the names, because those can be anything.
+        if is_private(text):
+            return False
+        if asked_by and not about:
+            # Otherwise only admins could see and delete it.
+            about = {id: name for name, id in people.items() if id == asked_by}
         if note.replaces in old_ids:
             await MemoryRepo(session).delete_memories(server_id, [note.replaces])
-        return await self._add(
-            session, server_id, text=link_names(text, about), reply=None, people=about
-        )
+        return await self._add(session, server_id, text=text, reply=None, people=about)
 
     async def _add(
         self,
@@ -361,7 +416,14 @@ async def _load(repo: MemoryRepo, server_id: int) -> list[Memory]:
     for person in await repo.list_people(server_id):
         people.setdefault(person.memory_id, {})[person.person_id] = person.name
     return [
-        Memory(memory.id, memory.text, memory.reply, memory.used_at, _get(people, memory.id))
+        Memory(
+            memory.id,
+            memory.text,
+            memory.reply,
+            memory.created_at,
+            memory.used_at,
+            _get(people, memory.id),
+        )
         for memory in await repo.list_memories(server_id)
     ]
 

@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -8,6 +9,7 @@ import pytest
 from gurtbot.features.chat.memory_cog import GurtMemory
 
 ME = MagicMock(id=99)
+TIME = (datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC))
 
 
 class FakeChannel(discord.abc.Messageable):
@@ -15,7 +17,10 @@ class FakeChannel(discord.abc.Messageable):
         raise NotImplementedError
 
     # Any arguments: only the messages matter here.
-    async def history(self, **_: object) -> AsyncIterator[MagicMock]:  # pyright: ignore[reportIncompatibleMethodOverride]
+    async def history(self, **options: object) -> AsyncIterator[MagicMock]:  # pyright: ignore[reportIncompatibleMethodOverride]
+        # Only the visit's own time is read, latest messages first.
+        assert (options["after"], options["before"]) == TIME
+        assert options["oldest_first"] is False
         for number in (2, 1):
             message = MagicMock(
                 id=number,
@@ -33,6 +38,7 @@ def make_cog(channel: object) -> tuple[GurtMemory, MagicMock]:
         finish_visit=AsyncMock(),
         drop_visit=AsyncMock(),
         add_reaction=AsyncMock(),
+        get_time=MagicMock(return_value=TIME),
     )
     fetch = AsyncMock(side_effect=channel if isinstance(channel, Exception) else None)
     bot = MagicMock(user=ME, fetch_channel=fetch)

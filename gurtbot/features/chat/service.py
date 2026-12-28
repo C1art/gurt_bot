@@ -27,6 +27,11 @@ from gurtbot.features.chat.prompt import (
     select_chat,
 )
 from gurtbot.features.chat.recall import format_recall
+from gurtbot.features.chat.repetition import (
+    ask_without_repeating,
+    find_worn_out_words,
+    hide_old_replies,
+)
 from gurtbot.features.chat.repo import ChatRepo
 from gurtbot.features.chat.scoring import Cue
 
@@ -108,14 +113,21 @@ class ChatService:
         seen = {message.id for message in everything.messages}
         texts = [message.text for message in (*messages, *earlier) if message.id in seen]
         if any(map(is_clearly_serious, texts)):
+            logger.info("Staying silent, because of a serious phrase: channel=%s", channel_id)
             await self._note_serious(server_id, channel_id)
             return NOTHING
         is_dark = any(map(mentions_self_harm, texts))
         if is_dark and cue is not Cue.PING:
             return NOTHING
 
+        personality = await self._find_personality(server_id)
+        changed_at = personality.changed_at if personality else None
         chat = select_chat(
-            [message for message in messages if message.author_id not in hidden],
+            [
+                message
+                for message in hide_old_replies(messages, changed_at)
+                if message.author_id not in hidden
+            ],
             target_id,
             [message for message in earlier if message.author_id not in hidden],
         )
@@ -127,9 +139,14 @@ class ChatService:
             if is_dark or cue is not Cue.PING:
                 return NOTHING
             return await self._say_out_of_replies(server_id, channel_id, person_id)
-        instructions = build_instructions(await self.get_personality(server_id), cue)
-        recall = await self._memory.recall(server_id, chat, hidden)
-        answer = await self._ai.ask(instructions, format_recall(recall) + format_chat(chat))
+        worn_out = find_worn_out_words(messages)
+        recall = await self._memory.recall(server_id, chat, hidden, worn_out, changed_at)
+        answer = await ask_without_repeating(
+            self._ai,
+            build_instructions(_get_text(personality), cue),
+            format_recall(recall) + format_chat(chat),
+            worn_out,
+        )
         async with self._sessions.begin() as session:
             if answer is None:
                 await ChatRepo(session).delete_call(call_id)
@@ -138,9 +155,15 @@ class ChatService:
         if answer is None:
             return NOTHING
         if answer.is_real:
+            logger.info("Staying silent, because it seems serious: channel=%s", channel_id)
             await self._note_serious(server_id, channel_id)
             return NOTHING
-        return self._check(answer)
+        if answer.remember:
+            await self._memory.remember(server_id, person_id, answer.remember, chat)
+        reply = self._check(answer)
+        if reply != NOTHING and cue is Cue.PING and not is_dark:
+            await self._end_serious_time(server_id, channel_id)
+        return reply
 
     def _check(self, answer: Answer) -> Reply:
         text = " ".join(answer.text.split()).removeprefix("Gurt:").strip()
@@ -207,6 +230,15 @@ class ChatService:
             channel.serious_until = self._now() + SERIOUS_TIME
             # Nothing from such a conversation is remembered.
             await MemoryRepo(session).delete_visits_under(server_id, channel_id)
+
+    async def _end_serious_time(self, server_id: int, channel_id: int) -> None:
+        """Let Gurt join in again, because it was just pinged about something harmless."""
+        now = self._now()
+        async with self._sessions.begin() as session:
+            channel = await ChatRepo(session).find_channel(server_id, channel_id)
+            if channel and channel.serious_until and channel.serious_until > now:
+                # Not emptied, so that no notes are written about what was said before this.
+                channel.serious_until = now
 
     async def can_answer(
         self, server_id: int, channel_id: int, person_id: int, *, is_invited: bool = True
@@ -296,9 +328,13 @@ class ChatService:
         )
 
     async def get_personality(self, server_id: int) -> str:
+        return _get_text(await self._find_personality(server_id))
+
+    async def _find_personality(self, server_id: int) -> ChatPersonality | None:
+        """Return the latest version, or None if it was never changed."""
         async with self._sessions() as session:
             versions = await ChatRepo(session).list_personalities(server_id)
-        return (versions[0].text if versions else None) or DEFAULT_PERSONALITY
+        return versions[0] if versions else None
 
     async def set_personality(self, server_id: int, person_id: int, text: str) -> None:
         text = text.strip()
@@ -336,3 +372,7 @@ class ChatService:
             if not versions:
                 raise UserError("There's no change to undo.")
             await repo.delete_personalities([versions[0].id])
+
+
+def _get_text(personality: ChatPersonality | None) -> str:
+    return (personality.text if personality else None) or DEFAULT_PERSONALITY

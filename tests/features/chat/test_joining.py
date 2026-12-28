@@ -268,3 +268,31 @@ def test_chance_falls_as_replies_run_out(room: Room) -> None:
     room.rng.roll = 0.0
     room.run(use_up(12))
     assert not room.joins()
+
+
+def test_gurt_is_online_anywhere_during_a_window_or_test(room: Room) -> None:
+    def is_online(*servers: int) -> bool:
+        return room.run(room.joining.is_online_anywhere(servers))
+
+    ends_at = room.go_online()
+    assert is_online(SERVER)
+    room.now = ends_at
+    assert not is_online(SERVER)
+
+    # 5:00 in Mountain Time, when Gurt is never online.
+    room.now = datetime(2026, 1, 11, 12, tzinfo=UTC)
+    room.joining.force_online(SERVER)
+    assert is_online(2, SERVER)
+    assert not is_online(2)
+    room.now += timedelta(minutes=5)
+    assert not is_online(2, SERVER)
+
+
+def test_gurt_stays_online_until_its_last_chat_goes_quiet(room: Room) -> None:
+    room.now = room.go_online() - timedelta(minutes=1)
+    room.reply(Cue.PING)
+
+    room.now += timedelta(minutes=10)
+    assert room.run(room.joining.is_online_anywhere([SERVER]))
+    room.now += timedelta(minutes=1)
+    assert not room.run(room.joining.is_online_anywhere([SERVER]))

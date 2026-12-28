@@ -458,8 +458,8 @@ def test_reacting_is_not_worth_remembering() -> None:
 
 def make_page() -> MemoryPage:
     now = datetime(2026, 1, 10, 19, tzinfo=UTC)
-    note = Memory(3, "<@2> puts *milk* in soup", None, now, {2: "sam"})
-    laugh = Memory(4, "is soup a drink", "no", now, {2: "sam"})
+    note = Memory(3, "<@2> puts *milk* in soup", None, now, now, {2: "sam"})
+    laugh = Memory(4, "is soup a drink", "no", now, now, {2: "sam"})
     return MemoryPage([laugh, note], 2, 1, 1)
 
 
@@ -489,7 +489,7 @@ def test_people_see_their_own_memories_and_admins_see_all(is_admin: bool) -> Non
 
 def test_page_of_the_longest_memories_fits_in_an_embed() -> None:
     now = datetime(2026, 1, 10, 19, tzinfo=UTC)
-    memories = [Memory(2**40, "*" * 150, "* " * 200, now, {}) for _ in range(PAGE_SIZE)]
+    memories = [Memory(2**40, "*" * 150, "* " * 200, now, now, {}) for _ in range(PAGE_SIZE)]
     memory = MagicMock(get_page=AsyncMock(return_value=MemoryPage(memories, 10, 1, 1)))
     interaction = make_interaction()
     interaction.response.defer = AsyncMock()

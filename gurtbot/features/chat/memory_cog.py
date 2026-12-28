@@ -10,7 +10,8 @@ from gurtbot.features.chat.models import ChatVisit
 
 logger = logging.getLogger(__name__)
 
-HISTORY_LENGTH = 100
+# More than what fits in a request, because some messages are left out.
+HISTORY_LENGTH = 300
 
 
 class GurtMemory(commands.Cog):
@@ -60,7 +61,13 @@ class GurtMemory(commands.Cog):
             if not isinstance(channel, discord.abc.Messageable):
                 await self._memory.drop_visit(visit.channel_id)
                 return
-            history = [message async for message in channel.history(limit=HISTORY_LENGTH)]
+            start, end = self._memory.get_time(visit)
+            history = [
+                message
+                async for message in channel.history(
+                    limit=HISTORY_LENGTH, after=start, before=end, oldest_first=False
+                )
+            ]
         except (discord.NotFound, discord.Forbidden):
             logger.info("Can't read a chat anymore: channel=%s", visit.channel_id)
             await self._memory.drop_visit(visit.channel_id)

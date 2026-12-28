@@ -5,11 +5,17 @@ from datetime import datetime
 
 _COMMON_WORDS = frozenset(
     """
-    about after again always because been before being could does doing dont even ever every
-    from going gonna gurt have here into just know like literally make more much never only
-    over really same should some still than that thats their them then there these they
-    thing think this those very want were what whats when where which will with would yeah
-    your youre
+    about after again also always anything arent away back because been before being best
+    better cant come could couldnt didnt does doesnt doing dont down each either else enough
+    even ever every everybody everyone everything find fine from gets give goes going gonna
+    good gurt hasnt have havent here into isnt just keep know last least less like literally
+    long look made make making many maybe mean might more most much must need never next
+    nobody nothing okay once only over part people probably quite rather really right said
+    same says seem should shouldnt since some someone something still stop such sure take talk
+    tell than that thats their them then there these they theyre theyve thing things think
+    this those though time today told tomorrow tonight until used very want wants wasnt went
+    were what whatever whats when where which while whole will with without wont work would
+    wouldnt yeah youll your youre youve
     """.split()
 )
 _MENTION = re.compile(r"<@(\d+)>")
@@ -22,6 +28,7 @@ class Memory:
     id: int
     text: str
     reply: str | None
+    created_at: datetime
     used_at: datetime
     # The names they had back then, by ID.
     people: Mapping[int, str]
@@ -50,10 +57,10 @@ def pick_notes(
     notes: Sequence[Memory], *, target_id: int, people: set[int], text: str, limit: int
 ) -> list[Memory]:
     """Pick the notes that fit a chat best: about its people first, then about its topics."""
-    words = _get_words(text)
+    words = get_words(text)
 
     def score(note: Memory) -> int:
-        points = min(len(words & _get_words(note.text)), 3)
+        points = min(len(words & get_words(note.text)), 3)
         if target_id in note.people:
             return points + 4
         return points + 2 if people & note.people.keys() else points
@@ -87,5 +94,7 @@ def format_recall(recall: Recall) -> str:
     return "\n".join([*parts, "The chat:", ""]) if parts else ""
 
 
-def _get_words(text: str) -> set[str]:
-    return set(re.findall(r"\w{4,}", text.lower())) - _COMMON_WORDS
+def get_words(text: str) -> set[str]:
+    """Return the words that say what a text is about, without a plural s."""
+    words = set(re.findall(r"\w{4,}", re.sub(r"['’]", "", text.lower()))) - _COMMON_WORDS
+    return {word.removesuffix("s") if len(word) > 4 else word for word in words}

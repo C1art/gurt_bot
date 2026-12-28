@@ -46,12 +46,12 @@ def test_answer_is_read_with_its_cost() -> None:
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         requests.append(json.loads(request.content))
-        return make_response({"mood": "bit", "say": "no", "react": "none"})
+        return make_response({"mood": "bit", "say": "no", "react": "none", "remember": "soup"})
 
     answer = asyncio.run(make_haiku(respond).ask("rules", "sam: hi"))
 
     # 1000 tokens at $0.10 and 100 at $0.50 per million.
-    assert answer == Answer(cost=150_000, text="no")
+    assert answer == Answer(cost=150_000, text="no", remember="soup")
     assert requests[0]["model"] == "claude-haiku-5-5"
     assert requests[0]["system"] == "rules"
     assert requests[0]["messages"] == [{"role": "user", "content": "sam: hi"}]
@@ -59,7 +59,7 @@ def test_answer_is_read_with_its_cost() -> None:
 
 
 def test_serious_answer_is_recognized() -> None:
-    response = make_response({"mood": "real", "say": "", "react": "none"})
+    response = make_response({"mood": "real", "say": "", "react": "none", "remember": ""})
 
     answer = asyncio.run(make_haiku(lambda _: response).ask("", ""))
 
@@ -119,7 +119,8 @@ def test_rejected_request_pauses_chat_and_says_why(caplog: pytest.LogCaptureFixt
 
 @pytest.mark.parametrize("status", [429, 500, 529])
 def test_temporary_problems_do_not_pause_chat(status: int) -> None:
-    responses = [make_error(status), make_response({"mood": "bit", "say": "hi", "react": "none"})]
+    good = make_response({"mood": "bit", "say": "hi", "react": "none", "remember": ""})
+    responses = [make_error(status), good]
 
     async def ask_twice() -> list[Answer | None]:
         haiku = make_haiku(lambda _: responses.pop(0))

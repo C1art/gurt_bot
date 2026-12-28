@@ -1,7 +1,7 @@
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 from gurtbot.features.chat.filters import mentions_self_harm
@@ -12,6 +12,8 @@ from gurtbot.features.chat.recall import Memory
 QUIET_TIME = timedelta(minutes=10)
 # How much of the chat before Gurt's first message is read as well.
 LEAD_TIME = timedelta(minutes=5)
+# When to stop waiting for a chat to go quiet. Longer ones wouldn't fit in a request.
+MAX_VISIT_TIME = timedelta(minutes=45)
 
 MAX_NOTES = 3
 MAX_NOTE_LENGTH = 200
@@ -51,18 +53,16 @@ class Transcript:
     people: dict[str, int]
 
 
-def cut_visit(messages: Sequence[ChatMessage], started_at: datetime) -> list[ChatMessage]:
-    """Keep only the chat that Gurt visited: until it went quiet, plus a bit from before."""
+def cut_visit(messages: Sequence[ChatMessage]) -> list[ChatMessage]:
+    """Keep only the chat that Gurt visited, which is until it went quiet."""
     chat: list[ChatMessage] = []
-    last = started_at
+    last = messages[0].sent_at if messages else None
     for message in messages:
-        if message.sent_at < started_at - LEAD_TIME:
-            continue
         # Happens if the bot was off for a while.
-        if message.sent_at - last > QUIET_TIME:
+        if last and message.sent_at - last > QUIET_TIME:
             break
         chat.append(message)
-        last = max(last, message.sent_at)
+        last = message.sent_at
     return chat
 
 
@@ -87,7 +87,7 @@ def build_transcript(messages: Sequence[ChatMessage], gurt_id: int) -> Transcrip
         if space < 0:
             break
         lines.append(line)
-    if len(lines) < MIN_MESSAGES or gurt_id not in names:
+    if len(lines) < MIN_MESSAGES:
         return None
     people = {name: person_id for person_id, name in names.items() if person_id != gurt_id}
     return Transcript("\n".join(lines[::-1]), people)

@@ -7,7 +7,9 @@ SAM, ALEX, KIM = 1, 2, 3
 
 
 def note(id: int, text: str, *people: int, age: int = 0) -> Memory:
-    return Memory(id, text, None, NOON - timedelta(days=age), {person: "x" for person in people})
+    return Memory(
+        id, text, None, NOON, NOON - timedelta(days=age), {person: "x" for person in people}
+    )
 
 
 def pick(notes: list[Memory], text: str = "hi", limit: int = 15) -> list[int]:
@@ -37,7 +39,7 @@ def test_recently_used_notes_win_when_there_are_too_many() -> None:
 
 
 def test_notes_use_current_names() -> None:
-    memory = Memory(1, "<@1> beat <@2> and <@3>", None, NOON, {1: "sam", 2: "alex"})
+    memory = Memory(1, "<@1> beat <@2> and <@3>", None, NOON, NOON, {1: "sam", 2: "alex"})
 
     assert memory.describe({1: "samuel"}) == "samuel beat alex and someone"
 

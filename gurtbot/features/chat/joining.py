@@ -162,15 +162,31 @@ class JoinService:
     async def is_online(self, server_id: int, channel_id: int) -> bool:
         return self._is_forced(server_id) or await self._is_scheduled(server_id, channel_id)
 
-    async def _is_scheduled(self, server_id: int, channel_id: int) -> bool:
+    async def is_online_anywhere(self, server_ids: Sequence[int]) -> bool:
+        """Return whether Gurt is online in any of the servers, or still in a chat."""
+        for server_id in server_ids:
+            if self._is_forced(server_id) or await self._is_in_window(server_id):
+                return True
         now = self._now()
-        if any(
-            window.starts_at <= now < window.ends_at for window in await self.get_windows(server_id)
-        ):
+        return self._is_awake() and any(
+            now - last <= QUIET_TIME for last in self._active_at.values()
+        )
+
+    async def _is_scheduled(self, server_id: int, channel_id: int) -> bool:
+        if await self._is_in_window(server_id):
             return True
         # Gurt doesn't vanish in the middle of a chat, but still goes to bed on time.
+        return channel_id in self._active_at and self._is_awake()
+
+    async def _is_in_window(self, server_id: int) -> bool:
+        now = self._now()
+        windows = await self.get_windows(server_id)
+        return any(window.starts_at <= now < window.ends_at for window in windows)
+
+    def _is_awake(self) -> bool:
+        now = self._now()
         day = get_day(now)
-        return channel_id in self._active_at and day.starts_at <= now < day.ends_at
+        return day.starts_at <= now < day.ends_at
 
     async def get_windows(self, server_id: int) -> Sequence[Window]:
         """Return when Gurt is online today, which is drawn the first time it's needed."""
