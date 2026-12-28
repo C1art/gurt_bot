@@ -56,6 +56,8 @@ class JoinService:
         self._active_at: dict[int, datetime] = {}
         # By server, when an admin's test ends.
         self._forced_until: dict[int, datetime] = {}
+        # By server, the latest day and its windows, which never change once they're drawn.
+        self._windows: dict[int, tuple[Window, Sequence[Window]]] = {}
 
     def force_online(self, server_id: int) -> datetime:
         """Bring Gurt online for a short test and return when it ends."""
@@ -191,11 +193,16 @@ class JoinService:
     async def get_windows(self, server_id: int) -> Sequence[Window]:
         """Return when Gurt is online today, which is drawn the first time it's needed."""
         day = get_day(self._now())
+        known = self._windows.get(server_id)
+        if known and known[0] == day:
+            return known[1]
         async with self._sessions() as session:
             times = await ChatRepo(session).list_online_times(server_id, after=day.starts_at)
         if not times:
             times = await self._draw(server_id, day)
-        return [Window(time.starts_at, time.ends_at) for time in times]
+        windows = [Window(time.starts_at, time.ends_at) for time in times]
+        self._windows[server_id] = day, windows
+        return windows
 
     async def _draw(self, server_id: int, day: Window) -> Sequence[ChatOnlineTime]:
         async with self._sessions.begin() as session:

@@ -1,8 +1,8 @@
 import logging
 import random
 import re
-from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
+from collections import OrderedDict, defaultdict
+from collections.abc import Awaitable, Callable, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -414,9 +414,9 @@ class MemoryService:
 
 
 async def _load(repo: MemoryRepo, server_id: int) -> list[Memory]:
-    people: dict[int, dict[int, str]] = {}
+    people: defaultdict[int, dict[int, str]] = defaultdict(dict)
     for person in await repo.list_people(server_id):
-        people.setdefault(person.memory_id, {})[person.person_id] = person.name
+        people[person.memory_id][person.person_id] = person.name
     return [
         Memory(
             memory.id,
@@ -424,14 +424,10 @@ async def _load(repo: MemoryRepo, server_id: int) -> list[Memory]:
             memory.reply,
             memory.created_at,
             memory.used_at,
-            _get(people, memory.id),
+            people[memory.id],
         )
         for memory in await repo.list_memories(server_id)
     ]
-
-
-def _get(people: Mapping[int, Mapping[int, str]], memory_id: int) -> Mapping[int, str]:
-    return people.get(memory_id, {})
 
 
 def _is_touchy(text: str) -> bool:

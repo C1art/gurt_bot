@@ -258,13 +258,15 @@ class ChatService:
         self, server_id: int, channel_id: int, person_id: int, *, is_invited: bool = True
     ) -> bool:
         """Return whether someone may get an answer in a channel, apart from the limits."""
-        if not await self.is_on(server_id):
-            return False
-        state = await self.get_channel_state(server_id, channel_id)
-        if not (state.is_on and not state.is_quiet if is_invited else state.allows_uninvited):
-            return False
         async with self._sessions() as session:
-            return person_id not in await ChatRepo(session).list_opted_out(server_id)
+            repo = ChatRepo(session)
+            server = await repo.find_server(server_id)
+            if server and not server.is_on:
+                return False
+            state = self._describe(await repo.find_channel(server_id, channel_id))
+            if not (state.is_on and not state.is_quiet if is_invited else state.allows_uninvited):
+                return False
+            return person_id not in await repo.list_opted_out(server_id)
 
     async def is_on(self, server_id: int) -> bool:
         async with self._sessions() as session:
@@ -278,7 +280,7 @@ class ChatService:
     async def get_channel_state(self, server_id: int, channel_id: int) -> ChannelState:
         async with self._sessions() as session:
             channel = await ChatRepo(session).find_channel(server_id, channel_id)
-        return self._describe(channel) if channel else ChannelState()
+        return self._describe(channel)
 
     async def list_channel_states(self, server_id: int) -> dict[int, ChannelState]:
         """Return the state of every channel that was ever changed."""
@@ -286,7 +288,9 @@ class ChatService:
             channels = await ChatRepo(session).list_channels(server_id)
         return {channel.channel_id: self._describe(channel) for channel in channels}
 
-    def _describe(self, channel: ChatChannel) -> ChannelState:
+    def _describe(self, channel: ChatChannel | None) -> ChannelState:
+        if channel is None:
+            return ChannelState()
         now = self._now()
         return ChannelState(
             is_on=channel.is_on,
@@ -370,8 +374,7 @@ class ChatService:
     async def _find_personality(self, server_id: int) -> ChatPersonality | None:
         """Return the latest version, or None if it was never changed."""
         async with self._sessions() as session:
-            versions = await ChatRepo(session).list_personalities(server_id)
-        return versions[0] if versions else None
+            return await ChatRepo(session).find_personality(server_id)
 
     async def set_personality(self, server_id: int, person_id: int, text: str) -> None:
         text = text.strip()

@@ -153,6 +153,16 @@ class ChatRepo:
     def add_personality(self, personality: ChatPersonality) -> None:
         self._session.add(personality)
 
+    async def find_personality(self, server_id: int) -> ChatPersonality | None:
+        """Return a server's newest version."""
+        query = (
+            select(ChatPersonality)
+            .where(ChatPersonality.server_id == server_id)
+            .order_by(ChatPersonality.id.desc())
+            .limit(1)
+        )
+        return await self._session.scalar(query)
+
     async def list_personalities(self, server_id: int) -> Sequence[ChatPersonality]:
         """Return a server's versions, newest first."""
         query = (
