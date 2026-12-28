@@ -200,7 +200,7 @@ def test_old_ping_does_not_keep_gurt_in_a_new_conversation(room: Room) -> None:
     assert not room.follows_up()
 
 
-def test_gurt_stays_until_the_chat_goes_quiet(room: Room) -> None:
+def test_gurt_stays_until_ten_minutes_after_its_last_message(room: Room) -> None:
     ends_at = room.go_online()
     room.now = ends_at - timedelta(minutes=1)
     room.reply(Cue.PING)
@@ -208,9 +208,15 @@ def test_gurt_stays_until_the_chat_goes_quiet(room: Room) -> None:
         room.now += timedelta(minutes=9)
         assert room.joins()
         assert not room.joins(channel=6)
+        room.reply(Cue.PING)
 
-    room.now += timedelta(minutes=11)
+    # What other people say doesn't make Gurt stay.
+    room.now += timedelta(minutes=9)
+    assert room.joins()
+    assert room.run(room.joining.get_leave_time(SERVER, CHANNEL)) == room.now + timedelta(minutes=1)
+    room.now += timedelta(minutes=1)
     assert not room.joins()
+    assert room.run(room.joining.get_leave_time(SERVER, CHANNEL)) is None
 
 
 def test_ping_while_offline_does_not_bring_gurt_online(room: Room) -> None:
@@ -246,10 +252,14 @@ def test_gurt_leaves_at_night_even_from_a_busy_chat(room: Room) -> None:
     closes_at = datetime(2026, 1, 11, 10, tzinfo=UTC)
     while room.now < closes_at - timedelta(minutes=5):
         room.now += timedelta(minutes=5)
-        room.joining.hear(CHANNEL, SAM)
+        room.reply(Cue.PING)
     assert room.joins()
+    assert room.run(room.joining.get_leave_time(SERVER, CHANNEL)) == closes_at
 
     room.now = closes_at
+    assert not room.run(room.joining.is_online(SERVER, CHANNEL))
+    # The last ping still counts for a moment.
+    room.now += timedelta(minutes=3)
     assert not room.joins()
 
 
@@ -268,6 +278,13 @@ def test_chance_falls_as_replies_run_out(room: Room) -> None:
     room.rng.roll = 0.0
     room.run(use_up(12))
     assert not room.joins()
+
+
+def test_there_is_no_leave_time_during_a_window(room: Room) -> None:
+    room.go_online()
+    room.reply(Cue.PING)
+
+    assert room.run(room.joining.get_leave_time(SERVER, CHANNEL)) is None
 
 
 def test_gurt_is_online_anywhere_during_a_window_or_test(room: Room) -> None:
@@ -292,7 +309,7 @@ def test_gurt_stays_online_until_its_last_chat_goes_quiet(room: Room) -> None:
     room.now = room.go_online() - timedelta(minutes=1)
     room.reply(Cue.PING)
 
-    room.now += timedelta(minutes=10)
+    room.now += timedelta(minutes=9)
     assert room.run(room.joining.is_online_anywhere([SERVER]))
     room.now += timedelta(minutes=1)
     assert not room.run(room.joining.is_online_anywhere([SERVER]))

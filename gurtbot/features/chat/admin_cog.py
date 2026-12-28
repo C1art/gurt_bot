@@ -49,10 +49,17 @@ class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gu
     async def status(self, interaction: discord.Interaction[GurtBot]) -> None:
         server_id = get_server(interaction).id
         status = await self._service.get_status(server_id)
-        # Gurt can stay longer in a channel where it's part of a chat.
-        is_online = interaction.channel_id is not None and await self._joining.is_online(
-            server_id, interaction.channel_id
+        channel_id = interaction.channel_id or 0
+        online = (
+            "online right now"
+            if await self._joining.is_online(server_id, channel_id)
+            else "offline right now"
         )
+        if leaves_at := await self._joining.get_leave_time(server_id, channel_id):
+            online = (
+                "still online because of a chat, until "
+                f"{discord.utils.format_dt(leaves_at, 't')} if it says nothing more"
+            )
         windows = " · ".join(
             f"{discord.utils.format_dt(window.starts_at, 't')}–"
             f"{discord.utils.format_dt(window.ends_at, 't')}"
@@ -62,8 +69,11 @@ class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gu
             f"Chatting is {'on' if status.is_on else 'off'}. "
             f"Replies today: {status.replies_today} of {SERVER_PACE.daily}. "
             f"Cost in the last 30 days: about ${status.cost:.3f}.\n"
-            f"In this channel, Gurt is {'online' if is_online else 'offline'} right now.\n"
-            f"Joins in without a ping today: {windows}",
+            f"In this channel, Gurt is {online}.\n"
+            f"Joins in without a ping today: {windows}\n"
+            "-# When one of these times ends, Gurt stays in its chats until 10 minutes after its "
+            "last message there. The bot shows as online while Gurt is online in any channel or "
+            "server.",
             ephemeral=True,
         )
 

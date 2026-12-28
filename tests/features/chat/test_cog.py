@@ -386,12 +386,22 @@ def test_admin_commands_need_an_admin() -> None:
         asyncio.run(cog.interaction_check(make_interaction(admin=False)))
 
 
-@pytest.mark.parametrize("is_online", [True, False])
-def test_status_shows_whether_gurt_is_online(is_online: bool) -> None:
+@pytest.mark.parametrize(
+    ("is_online", "is_staying", "expected"),
+    [
+        (True, False, "Gurt is online right now."),
+        (False, False, "Gurt is offline right now."),
+        (True, True, "Gurt is still online because of a chat, until <t:1768071600:t> if"),
+    ],
+)
+def test_status_shows_whether_gurt_is_online(
+    is_online: bool, is_staying: bool, expected: str
+) -> None:
     now = datetime(2026, 1, 10, 19, tzinfo=UTC)
     service = MagicMock(get_status=AsyncMock(return_value=Status(True, 3, 0.01)))
     joining = MagicMock(
         is_online=AsyncMock(return_value=is_online),
+        get_leave_time=AsyncMock(return_value=now if is_staying else None),
         get_windows=AsyncMock(return_value=[Window(now, now + timedelta(hours=1))]),
     )
     interaction = make_interaction()
@@ -401,7 +411,7 @@ def test_status_shows_whether_gurt_is_online(is_online: bool) -> None:
     asyncio.run(callback(GurtAdmin(service, joining, MagicMock()), interaction))
 
     text = interaction.response.send_message.await_args.args[0]
-    assert f"Gurt is {'online' if is_online else 'offline'} right now" in text
+    assert expected in text
     assert "<t:1768071600:t>–<t:1768075200:t>" in text
 
 

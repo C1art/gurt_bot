@@ -16,8 +16,8 @@ logger = logging.getLogger(__name__)
 
 RECENTLY = timedelta(minutes=2)
 UNINVITED_BREAK = timedelta(minutes=10)
-# A chat without messages for this long is over.
-QUIET_TIME = timedelta(minutes=10)
+# How long Gurt stays in a chat after its last message there, once its online time is over.
+STAY_TIME = timedelta(minutes=10)
 # How long Gurt stays in a conversation that a ping started while it was offline.
 MAX_OFFLINE_ANSWERS = 3
 FORCED_TIME = timedelta(minutes=5)
@@ -52,7 +52,7 @@ class JoinService:
         # All by channel. Losing these in a restart at most makes Gurt join once more or less.
         self._talks: dict[int, Talk] = {}
         self._joined_at: dict[int, datetime] = {}
-        # The latest message of each chat that Gurt took part in while online.
+        # When Gurt last said something while online.
         self._active_at: dict[int, datetime] = {}
         # By server, when an admin's test ends.
         self._forced_until: dict[int, datetime] = {}
@@ -71,13 +71,6 @@ class JoinService:
         talk = self._talks.get(channel_id)
         if talk and person_id != talk.person_id:
             talk.others_spoke = True
-        last = self._active_at.get(channel_id)
-        if last is None:
-            return
-        if self._now() - last > QUIET_TIME:
-            del self._active_at[channel_id]
-        else:
-            self._active_at[channel_id] = self._now()
 
     def is_talking(self, channel_id: int) -> bool:
         """Return whether Gurt just said something in a channel."""
@@ -167,26 +160,33 @@ class JoinService:
         for server_id in server_ids:
             if self._is_forced(server_id) or await self._is_in_window(server_id):
                 return True
-        now = self._now()
-        return self._is_awake() and any(
-            now - last <= QUIET_TIME for last in self._active_at.values()
-        )
+        return any(map(self._is_staying, self._active_at))
 
     async def _is_scheduled(self, server_id: int, channel_id: int) -> bool:
-        if await self._is_in_window(server_id):
-            return True
-        # Gurt doesn't vanish in the middle of a chat, but still goes to bed on time.
-        return channel_id in self._active_at and self._is_awake()
+        return await self._is_in_window(server_id) or self._is_staying(channel_id)
+
+    async def get_leave_time(self, server_id: int, channel_id: int) -> datetime | None:
+        """Return when Gurt leaves a channel where only a chat keeps it online."""
+        if (
+            self._is_forced(server_id)
+            or await self._is_in_window(server_id)
+            or not self._is_staying(channel_id)
+        ):
+            return None
+        return min(self._active_at[channel_id] + STAY_TIME, get_day(self._now()).ends_at)
+
+    def _is_staying(self, channel_id: int) -> bool:
+        """Return whether Gurt is in a chat that it wouldn't just vanish from."""
+        now = self._now()
+        last = self._active_at.get(channel_id)
+        # It still goes to bed on time.
+        day = get_day(now)
+        return last is not None and now - last < STAY_TIME and day.starts_at <= now < day.ends_at
 
     async def _is_in_window(self, server_id: int) -> bool:
         now = self._now()
         windows = await self.get_windows(server_id)
         return any(window.starts_at <= now < window.ends_at for window in windows)
-
-    def _is_awake(self) -> bool:
-        now = self._now()
-        day = get_day(now)
-        return day.starts_at <= now < day.ends_at
 
     async def get_windows(self, server_id: int) -> Sequence[Window]:
         """Return when Gurt is online today, which is drawn the first time it's needed."""
