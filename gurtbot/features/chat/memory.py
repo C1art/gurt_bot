@@ -325,6 +325,8 @@ class MemoryService:
         if asked_by and not about:
             # Otherwise only admins could see and delete it.
             about = {id: name for name, id in people.items() if id == asked_by}
+        # Before touching any memories, like everything else that deletes them.
+        await ChatRepo(session).lock_server(server_id)
         if note.replaces in old_ids:
             await MemoryRepo(session).delete_memories(server_id, [note.replaces])
         return await self._add(session, server_id, text=text, reply=None, people=about)

@@ -3,11 +3,13 @@ from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import text as sql
 
 from gurtbot.core.database import Sessions
 from gurtbot.core.errors import UserError
 from gurtbot.features.chat.ai import Note, Notes
 from gurtbot.features.chat.memory import MAX_KEPT_NOTES, MemoryService
+from gurtbot.features.chat.memory_repo import MemoryRepo
 from gurtbot.features.chat.pacing import MONTHLY_BUDGET
 from gurtbot.features.chat.prompt import ChatMessage, select_chat
 from gurtbot.features.chat.recall import Memory, Recall
@@ -204,6 +206,33 @@ def test_what_was_said_while_it_was_serious_is_left_out(diary: Diary) -> None:
 
     assert "message 0" in diary.ai.asked[0]
     assert "message -" not in diary.ai.asked[0]
+
+
+def test_replacing_a_note_while_everything_is_forgotten(diary: Diary) -> None:
+    diary.note(Note("soup war"))
+    (old,) = diary.list()
+    diary.ai.answer = Notes(1000, [Note("soup peace", replaces=old.id)])
+
+    chat = [ChatMessage(n, SAM, "sam", "soup", diary.now) for n in range(4)]
+    diary.run(diary.service.note_visit(SERVER, CHANNEL, CHANNEL))
+    diary.now += timedelta(hours=1)
+    (visit,) = diary.run(diary.service.list_due_visits())
+    blocked = sql("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)")
+
+    async def forget_while_writing() -> None:
+        async with diary.sessions.begin() as session:
+            await ChatRepo(session).lock_server(SERVER)
+            writing = asyncio.create_task(diary.service.finish_visit(visit, chat, GURT))
+            async with asyncio.timeout(5):
+                while not await session.scalar(blocked):  # noqa: ASYNC110 - no event for this
+                    await asyncio.sleep(0.01)
+            # In the wrong order, both would now wait for each other.
+            await MemoryRepo(session).delete_memories(SERVER, [old.id])
+        await writing
+
+    diary.run(forget_while_writing())
+
+    assert [memory.text for memory in diary.list()] == ["soup peace"]
 
 
 def test_unwanted_notes_are_dropped(diary: Diary) -> None:
