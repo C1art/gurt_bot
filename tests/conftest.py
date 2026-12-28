@@ -37,6 +37,9 @@ def outside_project(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # Keeps the developer's real .env out of the tests.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DATABASE_URL", TEST_URL.render_as_string(hide_password=False))
+    # Loads every feature. No test makes a request with it.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.delenv("DISABLED_FEATURES", raising=False)
 
 
 @pytest.fixture(scope="session")

@@ -1,0 +1,270 @@
+import asyncio
+from collections.abc import Awaitable
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from gurtbot.core.database import Sessions
+from gurtbot.core.errors import UserError
+from gurtbot.features.chat.ai import Answer
+from gurtbot.features.chat.prompt import DEFAULT_PERSONALITY, ChatMessage
+from gurtbot.features.chat.service import MONTHLY_BUDGET, NOTHING, ChatService, Reply
+
+SERVER = 1
+CHANNEL = 5
+# Larger than 32 bits, like real Discord IDs.
+ALEX = 900_000_000_000_000_001
+SAM = 900_000_000_000_000_002
+START = datetime(2026, 3, 12, 12, tzinfo=UTC)
+
+
+class FakeAi:
+    def __init__(self) -> None:
+        self.answer: Answer | None = Answer(cost=100_000, text="no")
+        self.asked: list[tuple[str, str]] = []
+
+    async def ask(self, instructions: str, chat: str) -> Answer | None:
+        self.asked.append((instructions, chat))
+        return self.answer
+
+
+class Room:
+    """Runs the service synchronously, with defaults for the details a test doesn't care about."""
+
+    def __init__(self, sessions: Sessions, runner: asyncio.Runner) -> None:
+        self.ai = FakeAi()
+        self.now = START
+        self.roll = 1.0
+        self._sessions = sessions
+        self._runner = runner
+        self.service = self.make_service()
+
+    def make_service(self) -> ChatService:
+        return ChatService(self._sessions, self.ai, lambda: self.now, lambda: self.roll)
+
+    def run[T](self, awaitable: Awaitable[T]) -> T:
+        async def wait() -> T:
+            return await awaitable
+
+        return self._runner.run(wait())
+
+    def say(
+        self,
+        text: str = "hi",
+        *,
+        person: int = SAM,
+        server: int = SERVER,
+        before: tuple[int, str] | None = None,
+    ) -> Reply:
+        messages = [ChatMessage(1, before[0], "alex", before[1], self.now)] if before else []
+        messages.append(ChatMessage(2, person, "sam", text, self.now))
+        return self.run(
+            self.service.respond(
+                server_id=server,
+                channel_id=CHANNEL,
+                person_id=person,
+                messages=messages,
+                target_id=2,
+            )
+        )
+
+    def can_answer(self, *, server: int = SERVER, person: int = SAM) -> bool:
+        return self.run(self.service.can_answer(server, CHANNEL, person))
+
+    def is_serious(self) -> bool:
+        return self.run(self.service.get_channel_state(SERVER, CHANNEL)).is_serious
+
+    def personality(self) -> str:
+        return self.run(self.service.get_personality(SERVER))
+
+    def set_personality(self, text: str) -> None:
+        self.run(self.service.set_personality(SERVER, ALEX, text))
+
+
+@pytest.fixture
+def room(sessions: Sessions, runner: asyncio.Runner) -> Room:
+    return Room(sessions, runner)
+
+
+def test_answer_is_posted_and_its_cost_is_counted(room: Room) -> None:
+    assert room.say("gurt?") == Reply("no")
+    assert "sam: gurt?" in room.ai.asked[0][1]
+
+    status = room.run(room.service.get_status(SERVER))
+    assert (status.is_on, status.replies_today, status.cost) == (True, 1, 0.0001)
+
+
+def test_emoji_only_sometimes_comes_with_text(room: Room) -> None:
+    room.ai.answer = Answer(0, text="no", emoji="💀")
+    assert room.say() == Reply("no")
+    room.roll = 0.0
+    assert room.say() == Reply("no", "💀")
+    room.roll = 1.0
+    room.ai.answer = Answer(0, emoji="💀")
+    assert room.say() == Reply("", "💀")
+
+
+def test_reply_is_one_line_of_limited_length(room: Room) -> None:
+    room.ai.answer = Answer(0, text="Gurt: a\nb " + "c" * 1000)
+
+    text = room.say().text
+
+    assert text.startswith("a b ccc")
+    assert len(text) == 300
+
+
+def test_reply_with_self_harm_wording_is_dropped(room: Room) -> None:
+    room.ai.answer = Answer(0, text="ok go kys then", emoji="💀")
+
+    assert room.say() == NOTHING
+
+
+def test_ai_noticing_something_serious_silences_the_channel_for_an_hour(room: Room) -> None:
+    room.ai.answer = Answer(0, is_real=True, text="oh no")
+
+    assert room.say() == NOTHING
+    assert room.is_serious()
+    room.now += timedelta(hours=1)
+    assert not room.is_serious()
+
+
+@pytest.mark.parametrize("opted_out", [False, True])
+def test_clearly_serious_chat_is_never_sent(room: Room, opted_out: bool) -> None:
+    if opted_out:
+        room.run(room.service.opt_out(SERVER, ALEX))
+
+    assert room.say("gurt say something", before=(ALEX, "my dad passed away")) == NOTHING
+    assert not room.ai.asked
+    assert room.is_serious()
+
+
+def test_opting_out_hides_messages_until_opting_in(room: Room) -> None:
+    room.run(room.service.opt_out(SERVER, ALEX))
+    room.say("hi", before=(ALEX, "secret"))
+    assert "secret" not in room.ai.asked[-1][1]
+    assert not room.can_answer(person=ALEX)
+    assert room.can_answer(person=SAM)
+    assert room.can_answer(server=2, person=ALEX)
+
+    room.run(room.service.opt_in(SERVER, ALEX))
+    room.say("hi", before=(ALEX, "secret"))
+    assert "secret" in room.ai.asked[-1][1]
+    assert room.can_answer(person=ALEX)
+
+
+def test_running_out_of_replies_is_shown_once(room: Room) -> None:
+    for _ in range(8):
+        assert room.say().text
+    assert room.say() == Reply(emoji="💤")
+    # The limit is kept across restarts.
+    room.service = room.make_service()
+    assert room.say() == Reply(emoji="💤")
+    assert room.say() == NOTHING
+    assert len(room.ai.asked) == 8
+
+    assert room.say(person=ALEX).text
+    room.now += timedelta(minutes=90)
+    assert room.say().text
+
+
+def test_no_reaction_to_a_dark_message_when_out_of_replies(room: Room) -> None:
+    for _ in range(8):
+        room.say()
+
+    assert room.say("im gonna kms") == NOTHING
+
+
+def test_server_limit_is_shared_but_not_across_servers(room: Room) -> None:
+    for number in range(25):
+        assert room.say(person=number).text
+
+    assert room.say(person=100) == Reply(emoji="💤")
+    assert room.say(person=100, server=2).text
+
+
+def test_monthly_budget_covers_all_servers(room: Room) -> None:
+    room.ai.answer = Answer(MONTHLY_BUDGET, text="no")
+    assert room.say().text
+    assert not room.say(server=2).text
+
+    room.now += timedelta(days=30, seconds=1)
+    assert room.say(server=2).text
+
+
+def test_problem_with_the_ai_is_silent_and_uses_nothing_up(room: Room) -> None:
+    room.ai.answer = None
+    for _ in range(10):
+        assert room.say() == NOTHING
+
+    room.ai.answer = Answer(0, text="no")
+    assert room.say().text
+
+
+def test_server_can_be_turned_off_and_on_keeping_its_settings(room: Room) -> None:
+    room.set_personality("Be a pirate.")
+    room.run(room.service.turn(SERVER, on=False))
+    assert not room.can_answer()
+    assert room.can_answer(server=2)
+
+    room.run(room.service.turn(SERVER, on=True))
+    assert room.can_answer()
+    assert room.personality() == "Be a pirate."
+
+
+def test_channel_can_be_turned_off(room: Room) -> None:
+    room.run(room.service.turn_channel(SERVER, CHANNEL, on=False))
+
+    assert not room.can_answer()
+    assert room.run(room.service.can_answer(SERVER, 6, SAM))
+    assert not room.run(room.service.list_channel_states(SERVER))[CHANNEL].is_on
+
+
+def test_quiet_ends_by_itself(room: Room) -> None:
+    until = room.run(room.service.quiet(SERVER, CHANNEL, SAM, 3))
+
+    assert until == START + timedelta(hours=3)
+    assert not room.can_answer()
+    room.now = until
+    assert room.can_answer()
+
+
+def test_quiet_cannot_be_ended_or_shortened_by_others(room: Room) -> None:
+    room.run(room.service.quiet(SERVER, CHANNEL, SAM, 3))
+
+    assert room.run(room.service.quiet(SERVER, CHANNEL, ALEX, 1)) == START + timedelta(hours=3)
+    with pytest.raises(UserError, match="Only an admin"):
+        room.run(room.service.wake(SERVER, CHANNEL, ALEX, is_admin=False))
+    room.run(room.service.wake(SERVER, CHANNEL, ALEX, is_admin=True))
+    assert room.can_answer()
+    with pytest.raises(UserError, match="Nobody asked"):
+        room.run(room.service.wake(SERVER, CHANNEL, SAM, is_admin=False))
+
+
+def test_personality_changes_apply_and_can_be_undone(room: Room) -> None:
+    assert room.personality() == DEFAULT_PERSONALITY
+    room.set_personality("Be a pirate.")
+    room.say()
+    assert "Be a pirate." in room.ai.asked[0][0]
+
+    room.run(room.service.reset_personality(SERVER, ALEX))
+    assert room.personality() == DEFAULT_PERSONALITY
+    room.run(room.service.undo_personality(SERVER))
+    assert room.personality() == "Be a pirate."
+    room.run(room.service.undo_personality(SERVER))
+    assert room.personality() == DEFAULT_PERSONALITY
+    with pytest.raises(UserError, match="no change to undo"):
+        room.run(room.service.undo_personality(SERVER))
+
+
+def test_last_five_personality_changes_can_be_undone(room: Room) -> None:
+    for number in range(10):
+        room.set_personality(f"version {number}")
+    for _ in range(5):
+        room.run(room.service.undo_personality(SERVER))
+
+    assert room.personality() == "version 4"
+
+
+def test_empty_personality_is_rejected(room: Room) -> None:
+    with pytest.raises(UserError, match="can't be empty"):
+        room.set_personality("  ")

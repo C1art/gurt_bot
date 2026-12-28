@@ -1,0 +1,295 @@
+import logging
+import random
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from gurtbot.core.database import Sessions
+from gurtbot.core.errors import UserError
+from gurtbot.features.chat.ai import Ai, Answer
+from gurtbot.features.chat.filters import is_clearly_serious, mentions_self_harm
+from gurtbot.features.chat.models import ChatChannel, ChatPersonality
+from gurtbot.features.chat.pacing import DAY, PERSON_PACE, SERVER_PACE, count_today
+from gurtbot.features.chat.prompt import (
+    DEFAULT_PERSONALITY,
+    ChatMessage,
+    build_instructions,
+    format_chat,
+    select_chat,
+)
+from gurtbot.features.chat.repo import ChatRepo
+
+logger = logging.getLogger(__name__)
+
+MONTH = timedelta(days=30)
+# For all servers together, in billionths of a dollar.
+MONTHLY_BUDGET = 2_000_000_000
+SERIOUS_TIME = timedelta(hours=1)
+MAX_REPLY_LENGTH = 300
+# How often a reply with text may also come with an emoji.
+EMOJI_CHANCE = 0.25
+OUT_OF_REPLIES = "💤"
+MAX_UNDOS = 5
+
+
+@dataclass(frozen=True)
+class Reply:
+    """What to post. Without text and emoji, that's nothing."""
+
+    text: str = ""
+    emoji: str = ""
+
+
+NOTHING = Reply()
+
+
+@dataclass(frozen=True)
+class ChannelState:
+    is_on: bool = True
+    is_quiet: bool = False
+    is_serious: bool = False
+
+    @property
+    def allows_uninvited(self) -> bool:
+        return self.is_on and not self.is_quiet and not self.is_serious
+
+
+@dataclass(frozen=True)
+class Status:
+    is_on: bool
+    replies_today: int
+    # In dollars, over the last 30 days.
+    cost: float
+
+
+class ChatService:
+    def __init__(
+        self,
+        sessions: Sessions,
+        ai: Ai,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        roll: Callable[[], float] = random.random,
+    ) -> None:
+        self._sessions = sessions
+        self._ai = ai
+        self._now = now
+        self._roll = roll
+        # When each person was last told that there are no replies left.
+        self._told_at: dict[tuple[int, int], datetime] = {}
+
+    async def respond(
+        self,
+        *,
+        server_id: int,
+        channel_id: int,
+        person_id: int,
+        messages: Sequence[ChatMessage],
+        target_id: int,
+        earlier: Sequence[ChatMessage] = (),
+    ) -> Reply:
+        """Decide what to say to a message, given the ones around it, oldest first."""
+        async with self._sessions() as session:
+            hidden = set(await ChatRepo(session).list_opted_out(server_id))
+        everything = select_chat(messages, target_id, earlier)
+        if everything is None:
+            return NOTHING
+        seen = {message.id for message in everything.messages}
+        texts = [message.text for message in (*messages, *earlier) if message.id in seen]
+        if any(map(is_clearly_serious, texts)):
+            await self._note_serious(server_id, channel_id)
+            return NOTHING
+
+        chat = select_chat(
+            [message for message in messages if message.author_id not in hidden],
+            target_id,
+            [message for message in earlier if message.author_id not in hidden],
+        )
+        if chat is None:
+            return NOTHING
+        call_id = await self._start_call(server_id, person_id)
+        if call_id is None:
+            # Nothing judges this message, so a reaction could make light of something real.
+            if any(map(mentions_self_harm, texts)):
+                return NOTHING
+            return await self._say_out_of_replies(server_id, channel_id, person_id)
+        instructions = build_instructions(await self.get_personality(server_id))
+        answer = await self._ai.ask(instructions, format_chat(chat))
+        async with self._sessions.begin() as session:
+            if answer is None:
+                await ChatRepo(session).delete_call(call_id)
+            else:
+                await ChatRepo(session).set_cost(call_id, answer.cost)
+        if answer is None:
+            return NOTHING
+        if answer.is_real:
+            await self._note_serious(server_id, channel_id)
+            return NOTHING
+        return self._check(answer)
+
+    def _check(self, answer: Answer) -> Reply:
+        text = " ".join(answer.text.split()).removeprefix("Gurt:").strip()
+        if mentions_self_harm(text):
+            logger.info("Dropped a reply that mentions self-harm")
+            return NOTHING
+        if len(text) > MAX_REPLY_LENGTH:
+            text = f"{text[: MAX_REPLY_LENGTH - 1].rstrip()}…"
+        keeps_emoji = not text or self._roll() < EMOJI_CHANCE
+        return Reply(text, answer.emoji if keeps_emoji else "")
+
+    async def _start_call(self, server_id: int, person_id: int) -> int | None:
+        """Count a call before it's made, or return None if a limit is reached."""
+        now = self._now()
+        async with self._sessions.begin() as session:
+            repo = ChatRepo(session)
+            await repo.lock_server(server_id)
+            await repo.delete_calls_before(now - MONTH)
+            by_person = await repo.list_call_times(server_id, person_id, after=now - DAY)
+            by_everyone = await repo.list_call_times(server_id, after=now - DAY)
+            if not (PERSON_PACE.allows(by_person, now) and SERVER_PACE.allows(by_everyone, now)):
+                return None
+            if await repo.sum_costs(after=now - MONTH) >= MONTHLY_BUDGET:
+                logger.warning("The monthly chat budget is used up")
+                return None
+            return await repo.add_call(server_id, person_id, now)
+
+    async def _say_out_of_replies(self, server_id: int, channel_id: int, person_id: int) -> Reply:
+        """React once, then stay silent until there could be a reply again."""
+        now = self._now()
+        told_at = self._told_at.get((server_id, person_id))
+        if told_at and now - told_at < PERSON_PACE.refill:
+            return NOTHING
+        if (await self.get_channel_state(server_id, channel_id)).is_serious:
+            return NOTHING
+        self._told_at[server_id, person_id] = now
+        return Reply(emoji=OUT_OF_REPLIES)
+
+    async def _note_serious(self, server_id: int, channel_id: int) -> None:
+        async with self._sessions.begin() as session:
+            channel = await ChatRepo(session).lock_channel(server_id, channel_id)
+            channel.serious_until = self._now() + SERIOUS_TIME
+
+    async def can_answer(self, server_id: int, channel_id: int, person_id: int) -> bool:
+        """Return whether someone may get an answer in a channel, apart from the limits."""
+        if not await self.is_on(server_id):
+            return False
+        state = await self.get_channel_state(server_id, channel_id)
+        if not state.is_on or state.is_quiet:
+            return False
+        async with self._sessions() as session:
+            return person_id not in await ChatRepo(session).list_opted_out(server_id)
+
+    async def is_on(self, server_id: int) -> bool:
+        async with self._sessions() as session:
+            server = await ChatRepo(session).find_server(server_id)
+        return server is None or server.is_on
+
+    async def turn(self, server_id: int, *, on: bool) -> None:
+        async with self._sessions.begin() as session:
+            (await ChatRepo(session).lock_server(server_id)).is_on = on
+
+    async def get_channel_state(self, server_id: int, channel_id: int) -> ChannelState:
+        async with self._sessions() as session:
+            channel = await ChatRepo(session).find_channel(server_id, channel_id)
+        return self._describe(channel) if channel else ChannelState()
+
+    async def list_channel_states(self, server_id: int) -> dict[int, ChannelState]:
+        """Return the state of every channel that was ever changed."""
+        async with self._sessions() as session:
+            channels = await ChatRepo(session).list_channels(server_id)
+        return {channel.channel_id: self._describe(channel) for channel in channels}
+
+    def _describe(self, channel: ChatChannel) -> ChannelState:
+        now = self._now()
+        return ChannelState(
+            is_on=channel.is_on,
+            is_quiet=channel.quiet_until is not None and channel.quiet_until > now,
+            is_serious=channel.serious_until is not None and channel.serious_until > now,
+        )
+
+    async def turn_channel(self, server_id: int, channel_id: int, *, on: bool) -> None:
+        async with self._sessions.begin() as session:
+            (await ChatRepo(session).lock_channel(server_id, channel_id)).is_on = on
+
+    async def quiet(self, server_id: int, channel_id: int, person_id: int, hours: int) -> datetime:
+        """Return when the silence ends."""
+        async with self._sessions.begin() as session:
+            channel = await ChatRepo(session).lock_channel(server_id, channel_id)
+            until = self._now() + timedelta(hours=hours)
+            # Nobody can shorten someone else's silence by asking for another one.
+            if channel.quiet_until is None or channel.quiet_until < until:
+                channel.quiet_until = until
+                channel.quieted_by = person_id
+            return channel.quiet_until
+
+    async def wake(
+        self, server_id: int, channel_id: int, person_id: int, *, is_admin: bool
+    ) -> None:
+        async with self._sessions.begin() as session:
+            channel = await ChatRepo(session).lock_channel(server_id, channel_id)
+            if not self._describe(channel).is_quiet:
+                raise UserError("Nobody asked me to be quiet here.")
+            if channel.quieted_by != person_id and not is_admin:
+                raise UserError("Only an admin or the person who asked for quiet can end it.")
+            channel.quiet_until = None
+            channel.quieted_by = None
+
+    async def opt_out(self, server_id: int, person_id: int) -> None:
+        async with self._sessions.begin() as session:
+            await ChatRepo(session).add_opt_out(server_id, person_id)
+
+    async def opt_in(self, server_id: int, person_id: int) -> None:
+        async with self._sessions.begin() as session:
+            await ChatRepo(session).delete_opt_out(server_id, person_id)
+
+    async def get_status(self, server_id: int) -> Status:
+        now = self._now()
+        async with self._sessions() as session:
+            repo = ChatRepo(session)
+            server = await repo.find_server(server_id)
+            replies = await repo.list_call_times(server_id, after=now - DAY)
+            cost = await repo.sum_costs(server_id, after=now - MONTH)
+        return Status(
+            server is None or server.is_on, count_today(replies, now), cost / 1_000_000_000
+        )
+
+    async def get_personality(self, server_id: int) -> str:
+        async with self._sessions() as session:
+            versions = await ChatRepo(session).list_personalities(server_id)
+        return (versions[0].text if versions else None) or DEFAULT_PERSONALITY
+
+    async def set_personality(self, server_id: int, person_id: int, text: str) -> None:
+        text = text.strip()
+        if not text:
+            raise UserError(
+                "The personality can't be empty. Use `/gurt-admin personality-reset` to go back "
+                "to the default."
+            )
+        await self._add_personality(
+            server_id, person_id, None if text == DEFAULT_PERSONALITY else text
+        )
+
+    async def reset_personality(self, server_id: int, person_id: int) -> None:
+        await self._add_personality(server_id, person_id, None)
+
+    async def _add_personality(self, server_id: int, person_id: int, text: str | None) -> None:
+        async with self._sessions.begin() as session:
+            repo = ChatRepo(session)
+            await repo.lock_server(server_id)
+            versions = await repo.list_personalities(server_id)
+            if text == (versions[0].text if versions else None):
+                return
+            await repo.delete_personalities([old.id for old in versions[MAX_UNDOS:]])
+            repo.add_personality(
+                ChatPersonality(
+                    server_id=server_id, text=text, changed_by=person_id, changed_at=self._now()
+                )
+            )
+
+    async def undo_personality(self, server_id: int) -> None:
+        async with self._sessions.begin() as session:
+            repo = ChatRepo(session)
+            await repo.lock_server(server_id)
+            versions = await repo.list_personalities(server_id)
+            if not versions:
+                raise UserError("There's no change to undo.")
+            await repo.delete_personalities([versions[0].id])
