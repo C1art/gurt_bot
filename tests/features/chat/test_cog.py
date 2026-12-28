@@ -307,6 +307,23 @@ def test_missing_permission_is_logged_and_does_not_block_the_channel(
     assert caplog.text.count("Not allowed to chat: server=10 channel=5") == 2
 
 
+def test_problem_with_one_message_does_not_lose_the_next() -> None:
+    first, second = make_message(1), make_message(2)
+    cog, service = make_cog()
+
+    async def respond(**details: int) -> Reply:
+        if details["target_id"] == 1:
+            await cog.on_message(second)
+        return Reply("no")
+
+    # Happens if the message was deleted in the meantime.
+    first.channel.send.side_effect = discord.HTTPException(MagicMock(status=400), "Unknown message")
+    service.respond.side_effect = respond
+    asyncio.run(cog.on_message(first))
+
+    second.channel.send.assert_awaited_once()
+
+
 def test_text_is_still_posted_without_permission_to_react() -> None:
     message = make_message()
     message.add_reaction.side_effect = discord.Forbidden(MagicMock(status=403), "Missing Access")

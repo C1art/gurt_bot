@@ -94,20 +94,24 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
         try:
             while channel_id in self._waiting:
                 await asyncio.sleep(WAIT_SECONDS)
-                await self._answer(*self._waiting.pop(channel_id), message.guild.id)
+                await self._try_answer(*self._waiting.pop(channel_id), message.guild.id)
+        finally:
+            self._busy.discard(channel_id)
+            self._waiting.pop(channel_id, None)
+
+    async def _try_answer(self, message: discord.Message, cue: Cue, server_id: int) -> None:
+        try:
+            await self._answer(message, cue, server_id)
         except discord.Forbidden as error:
             logger.warning(
                 "Not allowed to chat: server=%s channel=%s (%s)",
-                message.guild.id,
-                channel_id,
+                server_id,
+                message.channel.id,
                 error.text,
             )
         except discord.HTTPException as error:
             # Usually the message was deleted in the meantime.
             logger.warning("Could not post a chat reply: %s", error)
-        finally:
-            self._busy.discard(channel_id)
-            self._waiting.pop(channel_id, None)
 
     def _get_cue(self, message: discord.Message) -> Cue | None:
         if self._is_for_gurt(message):
