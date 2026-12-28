@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,7 +11,8 @@ from gurtbot.core.bot import GurtBot
 from gurtbot.features.chat import cog as cog_module
 from gurtbot.features.chat.admin_cog import GurtAdmin, PersonalityForm, ResetView
 from gurtbot.features.chat.cog import Gurt, describe_channels, read_text
-from gurtbot.features.chat.service import NOTHING, ChannelState, Reply
+from gurtbot.features.chat.schedule import Window
+from gurtbot.features.chat.service import NOTHING, ChannelState, Reply, Status
 
 ME = MagicMock(id=99, display_name="GurtBot Dev")
 
@@ -347,6 +349,25 @@ def test_admin_commands_need_an_admin() -> None:
     assert asyncio.run(cog.interaction_check(make_interaction()))
     with pytest.raises(discord.app_commands.MissingPermissions):
         asyncio.run(cog.interaction_check(make_interaction(admin=False)))
+
+
+@pytest.mark.parametrize("is_online", [True, False])
+def test_status_shows_whether_gurt_is_online(is_online: bool) -> None:
+    now = datetime(2026, 1, 10, 19, tzinfo=UTC)
+    service = MagicMock(get_status=AsyncMock(return_value=Status(True, 3, 0.01)))
+    joining = MagicMock(
+        is_online=AsyncMock(return_value=is_online),
+        get_windows=AsyncMock(return_value=[Window(now, now + timedelta(hours=1))]),
+    )
+    interaction = make_interaction()
+
+    # Any: the decorator hides that the callback takes the cog first.
+    callback: Any = GurtAdmin.status.callback
+    asyncio.run(callback(GurtAdmin(service, joining), interaction))
+
+    text = interaction.response.send_message.await_args.args[0]
+    assert f"Gurt is {'online' if is_online else 'offline'} right now" in text
+    assert "<t:1768071600:t>–<t:1768075200:t>" in text
 
 
 def test_personality_form_shows_the_current_text_and_saves() -> None:

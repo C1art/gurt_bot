@@ -133,6 +133,22 @@ def test_ping_while_offline_does_not_bring_gurt_online(room: Room) -> None:
     assert not room.joins()
 
 
+def test_admin_can_force_gurt_online_for_five_minutes(room: Room) -> None:
+    # 5:00 in Mountain Time, when Gurt is never online.
+    room.now = datetime(2026, 1, 10, 12, tzinfo=UTC)
+    assert not room.joins()
+
+    assert room.joining.force_online(SERVER) == room.now + timedelta(minutes=5)
+    assert room.joins()
+    room.reply(invited=False)
+    assert room.joins()
+    assert not room.run(room.joining.is_online(2, CHANNEL))
+
+    # Being part of a chat doesn't make a test last longer.
+    room.now += timedelta(minutes=5)
+    assert not room.joins()
+
+
 def test_gurt_leaves_at_night_even_from_a_busy_chat(room: Room) -> None:
     ends_at = room.run(room.joining.get_windows(SERVER))[-1].ends_at
     room.now = ends_at - timedelta(minutes=1)

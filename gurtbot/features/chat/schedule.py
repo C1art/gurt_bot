@@ -5,8 +5,9 @@ from random import Random
 # In Mountain Time. Between these, Gurt is never online.
 CLOSES_AT = 3
 OPENS_AT = 9
-MINUTES_PER_DAY = 6 * 60
-WINDOW_COUNTS = (4, 7)
+# Half of the hours in which Gurt can be online.
+MINUTES_PER_DAY = 9 * 60
+WINDOW_COUNTS = (6, 9)
 WINDOW_MINUTES = (30, 120)
 MIN_BREAK_MINUTES = 45
 

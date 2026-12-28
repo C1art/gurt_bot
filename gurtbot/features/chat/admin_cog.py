@@ -47,6 +47,10 @@ class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gu
     async def status(self, interaction: discord.Interaction[GurtBot]) -> None:
         server_id = get_server(interaction).id
         status = await self._service.get_status(server_id)
+        # Gurt can stay longer in a channel where it's part of a chat.
+        is_online = interaction.channel_id is not None and await self._joining.is_online(
+            server_id, interaction.channel_id
+        )
         windows = " · ".join(
             f"{discord.utils.format_dt(window.starts_at, 't')}–"
             f"{discord.utils.format_dt(window.ends_at, 't')}"
@@ -56,6 +60,7 @@ class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gu
             f"Chatting is {'on' if status.is_on else 'off'}. "
             f"Replies today: {status.replies_today} of {SERVER_PACE.daily}. "
             f"Cost in the last 30 days: about ${status.cost:.3f}.\n"
+            f"In this channel, Gurt is {'online' if is_online else 'offline'} right now.\n"
             f"Joins in without a ping today: {windows}",
             ephemeral=True,
         )
@@ -70,6 +75,17 @@ class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gu
         await self._service.reset_usage(get_server(interaction).id, person.id if person else None)
         await interaction.response.send_message(
             f"{person.mention if person else 'Everyone'} can get replies up to the limits again.",
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="force-online", description="Let Gurt join in without a ping for 5 minutes, to test it"
+    )
+    async def force_online(self, interaction: discord.Interaction[GurtBot]) -> None:
+        until = self._joining.force_online(get_server(interaction).id)
+        await interaction.response.send_message(
+            f"Gurt is online until {discord.utils.format_dt(until, 'T')}, without the usual "
+            "10-minute wait between joining in. The dice and the reply limits still apply.",
             ephemeral=True,
         )
 

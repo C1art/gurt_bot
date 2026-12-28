@@ -17,6 +17,7 @@ RECENTLY = timedelta(minutes=2)
 UNINVITED_BREAK = timedelta(minutes=10)
 # A chat without messages for this long is over.
 QUIET_TIME = timedelta(minutes=10)
+FORCED_TIME = timedelta(minutes=5)
 
 
 class JoinService:
@@ -36,6 +37,17 @@ class JoinService:
         self._joined_at: dict[int, datetime] = {}
         # The latest message of each chat that Gurt took part in while online.
         self._active_at: dict[int, datetime] = {}
+        # By server, when an admin's test ends.
+        self._forced_until: dict[int, datetime] = {}
+
+    def force_online(self, server_id: int) -> datetime:
+        """Bring Gurt online for a short test and return when it ends."""
+        self._forced_until[server_id] = self._now() + FORCED_TIME
+        return self._forced_until[server_id]
+
+    def _is_forced(self, server_id: int) -> bool:
+        until = self._forced_until.get(server_id)
+        return until is not None and self._now() < until
 
     def hear(self, channel_id: int) -> None:
         """Keep track of whether a chat that Gurt is part of is still going."""
@@ -52,7 +64,7 @@ class JoinService:
         self._spoke_at[channel_id] = now
         if not invited:
             self._joined_at[channel_id] = now
-        if await self.is_online(server_id, channel_id):
+        if await self._is_scheduled(server_id, channel_id):
             self._active_at[channel_id] = now
 
     async def should_join(
@@ -66,7 +78,9 @@ class JoinService:
         )
         if not chance or mentions_self_harm(text):
             return False
-        if now - self._joined_at.get(channel_id, now - DAY) < UNINVITED_BREAK:
+        joined_at = self._joined_at.get(channel_id, now - DAY)
+        # During a test, the break would allow only one try per channel.
+        if now - joined_at < UNINVITED_BREAK and not self._is_forced(server_id):
             reason = "joined recently"
         elif not await self.is_online(server_id, channel_id):
             reason = "offline"
@@ -86,6 +100,9 @@ class JoinService:
         return reason == "joining"
 
     async def is_online(self, server_id: int, channel_id: int) -> bool:
+        return self._is_forced(server_id) or await self._is_scheduled(server_id, channel_id)
+
+    async def _is_scheduled(self, server_id: int, channel_id: int) -> bool:
         now = self._now()
         if any(
             window.starts_at <= now < window.ends_at for window in await self.get_windows(server_id)

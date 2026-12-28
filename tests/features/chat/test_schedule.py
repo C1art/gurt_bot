@@ -35,7 +35,7 @@ def test_day_runs_from_9_to_3_in_mountain_time(
 
 
 @pytest.mark.parametrize("now", [utc(1, 10, 20), utc(3, 7, 20), utc(10, 31, 20)])
-def test_windows_add_up_to_six_hours_with_breaks_between(now: datetime) -> None:
+def test_windows_add_up_to_nine_hours_with_breaks_between(now: datetime) -> None:
     day = get_day(now)
     counts: set[int] = set()
     for seed in range(300):
@@ -43,11 +43,11 @@ def test_windows_add_up_to_six_hours_with_breaks_between(now: datetime) -> None:
         lengths = [window.ends_at - window.starts_at for window in windows]
         counts.add(len(windows))
 
-        assert sum(lengths, timedelta()) == timedelta(hours=6)
+        assert sum(lengths, timedelta()) == timedelta(hours=9)
         assert min(lengths) >= timedelta(minutes=30)
         assert max(lengths) <= timedelta(minutes=120)
         assert windows[0].starts_at >= day.starts_at
         assert windows[-1].ends_at <= day.ends_at
         for earlier, later in pairwise(windows):
             assert later.starts_at - earlier.ends_at >= timedelta(minutes=45)
-    assert counts == {4, 5, 6, 7}
+    assert counts == {6, 7, 8, 9}
