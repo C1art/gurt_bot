@@ -52,11 +52,12 @@ def test_status_is_only_sent_when_it_changes() -> None:
     assert setup.get_shown() == [discord.Status.idle, discord.Status.online]
 
 
-def test_status_is_sent_again_after_a_new_connection() -> None:
+@pytest.mark.parametrize("is_resumed", [True, False])
+def test_status_is_sent_again_after_reconnecting(is_resumed: bool) -> None:
     setup = Setup()
 
     async def reconnect() -> None:
-        await setup.cog.on_ready()
+        await (setup.cog.on_resumed() if is_resumed else setup.cog.on_ready())
         await setup.cog.cog_unload()
 
     setup.update()

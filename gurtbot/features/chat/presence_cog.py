@@ -29,6 +29,11 @@ class GurtPresence(commands.Cog):
         if not self.show_status.is_running():
             self.show_status.start()
 
+    @commands.Cog.listener()
+    async def on_resumed(self) -> None:
+        # A status that was sent while the connection was breaking off may have been lost.
+        self._shown = None
+
     @tasks.loop(seconds=30)
     async def show_status(self) -> None:
         # An error that gets out of here would end the loop for good.
@@ -37,6 +42,7 @@ class GurtPresence(commands.Cog):
             if status != self._shown:
                 await self._bot.change_presence(status=status)
                 self._shown = status
+                logger.info("Showing the bot as %s in %s servers", status, len(self._bot.guilds))
         except (ConnectionError, discord.ConnectionClosed):
             logger.info("Not connected to Discord, so the status will be updated later")
         except Exception:
