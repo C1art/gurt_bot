@@ -166,9 +166,36 @@ def test_follow_ups_get_less_likely(room: Room) -> None:
     assert not room.follows_up()
 
 
-def test_follow_ups_need_gurt_to_be_online(room: Room) -> None:
+def test_ping_while_offline_keeps_gurt_for_a_few_answers(room: Room) -> None:
     room.now = room.go_online()
     room.reply(Cue.PING)
+    # Using the name counts too, so it can't keep Gurt forever.
+    for cue in (Cue.FOLLOW_UP, Cue.NAME, Cue.FOLLOW_UP):
+        assert room.follows_up()
+        assert room.joins()
+        room.reply(cue)
+    assert not room.follows_up()
+    assert not room.joins()
+
+    room.reply(Cue.PING)
+    assert room.follows_up()
+
+
+def test_conversation_without_a_ping_ends_when_gurt_goes_offline(room: Room) -> None:
+    # After closing time, being part of a chat doesn't keep Gurt either.
+    room.now = datetime(2026, 1, 11, 10, tzinfo=UTC)
+    room.reply(Cue.NAME)
+
+    assert not room.follows_up()
+
+
+def test_old_ping_does_not_keep_gurt_in_a_new_conversation(room: Room) -> None:
+    room.now = room.go_online()
+    room.reply(Cue.PING)
+    room.now += timedelta(hours=1)
+    room.reply(Cue.NAME)
+    room.now = datetime(2026, 1, 11, 10, tzinfo=UTC)
+    room.reply(Cue.NAME)
 
     assert not room.follows_up()
 
@@ -190,6 +217,9 @@ def test_ping_while_offline_does_not_bring_gurt_online(room: Room) -> None:
     room.now = room.go_online()
     room.reply(Cue.PING)
 
+    assert not room.run(room.joining.is_online(SERVER, CHANNEL))
+    assert not room.joins(channel=6)
+    room.now += timedelta(minutes=2, seconds=1)
     assert not room.joins()
 
 

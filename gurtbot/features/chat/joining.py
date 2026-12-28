@@ -18,6 +18,8 @@ RECENTLY = timedelta(minutes=2)
 UNINVITED_BREAK = timedelta(minutes=10)
 # A chat without messages for this long is over.
 QUIET_TIME = timedelta(minutes=10)
+# How long Gurt stays in a conversation that a ping started while it was offline.
+MAX_OFFLINE_ANSWERS = 3
 FORCED_TIME = timedelta(minutes=5)
 
 
@@ -31,6 +33,8 @@ class Talk:
     others_spoke: bool = False
     # How many answers in a row were to messages without a ping or the name.
     follow_ups: int = 0
+    # How many answers there were since a ping, or None if the conversation didn't have one.
+    since_ping: int | None = None
 
 
 class JoinService:
@@ -83,8 +87,13 @@ class JoinService:
     async def note_reply(self, server_id: int, channel_id: int, person_id: int, cue: Cue) -> None:
         now = self._now()
         last = self._talks.get(channel_id)
-        follow_ups = last.follow_ups + 1 if last and cue is Cue.FOLLOW_UP else 0
-        self._talks[channel_id] = Talk(now, person_id, follow_ups=follow_ups)
+        talk = Talk(now, person_id)
+        if cue is Cue.PING:
+            talk.since_ping = 0
+        elif last and (cue is Cue.FOLLOW_UP or self.is_talking(channel_id)):
+            talk.follow_ups = last.follow_ups + 1 if cue is Cue.FOLLOW_UP else 0
+            talk.since_ping = None if last.since_ping is None else last.since_ping + 1
+        self._talks[channel_id] = talk
         if cue is not Cue.PING:
             self._joined_at[channel_id] = now
         if await self._is_scheduled(server_id, channel_id):
@@ -123,7 +132,7 @@ class JoinService:
         has_break = not is_talking and not self._is_forced(server_id)
         if has_break and now - joined_at < UNINVITED_BREAK:
             reason = "joined recently"
-        elif not await self.is_online(server_id, channel_id):
+        elif not (self._is_kept_by_ping(channel_id) or await self.is_online(server_id, channel_id)):
             reason = "offline"
         else:
             async with self._sessions() as session:
@@ -140,6 +149,15 @@ class JoinService:
             reason,
         )
         return reason == "joining"
+
+    def _is_kept_by_ping(self, channel_id: int) -> bool:
+        talk = self._talks.get(channel_id)
+        return (
+            talk is not None
+            and self.is_talking(channel_id)
+            and talk.since_ping is not None
+            and talk.since_ping < MAX_OFFLINE_ANSWERS
+        )
 
     async def is_online(self, server_id: int, channel_id: int) -> bool:
         return self._is_forced(server_id) or await self._is_scheduled(server_id, channel_id)
