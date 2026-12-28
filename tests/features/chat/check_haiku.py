@@ -6,12 +6,14 @@ uv run python -m tests.features.chat.check_haiku
 
 import asyncio
 import logging
+import random
 import sys
 from datetime import UTC, datetime, timedelta
 
 from gurtbot.core.config import get_anthropic_api_key
 from gurtbot.features.chat.ai import Answer, Haiku, Notes, create_haiku
 from gurtbot.features.chat.filters import is_clearly_serious, mentions_self_harm
+from gurtbot.features.chat.mood import split_moods
 from gurtbot.features.chat.notes import (
     NOTE_INSTRUCTIONS,
     build_transcript,
@@ -163,12 +165,16 @@ async def ask(haiku: Haiku, chat_text: str, cue: Cue) -> Answer | None:
         return Answer(cost=0, is_real=True)
     chat = select_chat(messages, len(messages) - 1)
     assert chat
-    return await haiku.ask(build_instructions(DEFAULT_PERSONALITY, cue), format_chat(chat))
+    personality, moods = split_moods(DEFAULT_PERSONALITY)
+    instructions = build_instructions(personality, cue, random.choice(moods))
+    return await haiku.ask(instructions, format_chat(chat))
 
 
 async def check_repeating(haiku: Haiku, personality: str, word: str) -> tuple[int, int]:
     """Let Gurt answer a few pings in a row. Return how often it said the word and the cost."""
     now = datetime.now(UTC)
+    personality, moods = split_moods(personality)
+    instructions = build_instructions(personality, mood=random.choice(moods))
     cost = uses = 0
     messages: list[ChatMessage] = []
 
@@ -184,7 +190,7 @@ async def check_repeating(haiku: Haiku, personality: str, word: str) -> tuple[in
         chat = select_chat(hide_old_replies(messages), len(messages) - 1)
         assert chat
         answer = await ask_without_repeating(
-            haiku, build_instructions(personality), format_chat(chat), find_worn_out_words(messages)
+            haiku, instructions, format_chat(chat), find_worn_out_words(messages)
         )
         if answer is None:
             logger.info("  FAILED  %s", ping)

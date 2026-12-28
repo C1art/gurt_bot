@@ -537,6 +537,22 @@ def test_personality_changes_apply_and_can_be_undone(room: Room) -> None:
         room.run(room.service.undo_personality(SERVER))
 
 
+def test_moods_from_the_personality_change_over_time(room: Room) -> None:
+    room.set_personality("Be a pirate.\nMoods: happy, seasick")
+    seen: list[str] = []
+    for _ in range(3):
+        for _ in range(2):
+            room.say()
+            instructions = room.ai.asked[-1][0]
+            assert "Moods:" not in instructions
+            seen.append("seasick" if "right now: seasick" in instructions else "happy")
+        room.now += timedelta(minutes=15)
+
+    # The same for a whole conversation, and never twice in a row after that.
+    assert seen[::2] == seen[1::2]
+    assert seen[0] == seen[4] != seen[2]
+
+
 def test_last_five_personality_changes_can_be_undone(room: Room) -> None:
     for number in range(10):
         room.set_personality(f"version {number}")

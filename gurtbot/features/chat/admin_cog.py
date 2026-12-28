@@ -165,7 +165,8 @@ class PersonalityForm(discord.ui.Modal):
         self.add_item(
             discord.ui.Label(
                 text="How Gurt talks",
-                description="The rules about serious topics always apply and aren't shown here.",
+                description="Rules about serious topics always apply. Moods come from a line like "
+                '"Moods: happy, grumpy".',
                 component=self.text,
             )
         )

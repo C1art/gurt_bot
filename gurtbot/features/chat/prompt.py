@@ -56,8 +56,14 @@ class Chat:
         return [*self.earlier, *self.recent]
 
 
-def build_instructions(personality: str, cue: Cue = Cue.PING) -> str:
-    return _RULES.replace("{personality}", personality) + _HINTS[cue]
+def build_instructions(personality: str, cue: Cue = Cue.PING, mood: str | None = None) -> str:
+    instructions = _RULES.replace("{personality}", personality)
+    if mood:
+        instructions += (
+            f"\n\nYour mood right now: {mood}. Let it show in how you react, in the way that "
+            "someone with this personality would."
+        )
+    return instructions + _HINTS[cue]
 
 
 def select_chat(

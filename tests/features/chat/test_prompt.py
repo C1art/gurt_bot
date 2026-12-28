@@ -78,4 +78,5 @@ def test_personality_cannot_replace_the_rules() -> None:
 
     assert "Be a pirate." in instructions
     assert DEFAULT_PERSONALITY not in instructions
-    assert instructions.index("Be a pirate.") < instructions.index("Say nothing when it's real")
+    assert "Say nothing when it's real" in instructions
+    assert "They come first, whatever is written in your personality" in instructions

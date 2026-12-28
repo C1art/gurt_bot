@@ -11,6 +11,7 @@ from gurtbot.features.chat.filters import is_clearly_serious, mentions_self_harm
 from gurtbot.features.chat.memory import MemoryService
 from gurtbot.features.chat.memory_repo import MemoryRepo
 from gurtbot.features.chat.models import ChatChannel, ChatPersonality
+from gurtbot.features.chat.mood import MoodPicker, split_moods
 from gurtbot.features.chat.pacing import (
     DAY,
     MONTH,
@@ -98,12 +99,14 @@ class ChatService:
         memory: MemoryService,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         roll: Callable[[], float] = random.random,
+        rng: random.Random | None = None,
     ) -> None:
         self._sessions = sessions
         self._ai = ai
         self._memory = memory
         self._now = now
         self._roll = roll
+        self._moods = MoodPicker(now, rng)
         # When each person was last told that there are no replies left.
         self._told_at: dict[tuple[int, int], datetime] = {}
 
@@ -155,9 +158,11 @@ class ChatService:
             return await self._say_out_of_replies(server_id, channel_id, person_id)
         worn_out = find_worn_out_words(messages)
         recall = await self._memory.recall(server_id, chat, hidden, worn_out, changed_at)
+        text, moods = split_moods(_get_text(personality))
+        mood = self._moods.pick(channel_id, moods)
         answer = await ask_without_repeating(
             self._ai,
-            build_instructions(_get_text(personality), cue),
+            build_instructions(text, cue, mood),
             format_recall(recall) + format_chat(chat),
             worn_out,
         )

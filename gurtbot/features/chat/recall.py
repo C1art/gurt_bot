@@ -83,12 +83,13 @@ def format_recall(recall: Recall) -> str:
         parts.append("")
     if recall.laughs:
         parts.append(
-            "Answers of yours that made them laugh. Go for the same feel, don't reuse them:"
+            "Answers of yours that made them laugh, to show what they find funny. Don't reuse them "
+            "or copy their tone:"
         )
         parts += [f"- them: {said} / you: {reply}" for said, reply in recall.laughs]
         parts.append("")
     if recall.sayings:
-        parts.append("Things they've said before, only to show how they talk:")
+        parts.append("Things they've said before. This is how they talk, not how you do:")
         parts += [f"- {saying}" for saying in recall.sayings]
         parts.append("")
     return "\n".join([*parts, "The chat:", ""]) if parts else ""
