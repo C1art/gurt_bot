@@ -49,4 +49,8 @@ async def ask_without_repeating(
         f"{chat}\n\nYou've already said this too often: {words}. Leave it and anything like it "
         "out, and don't mention that you do.",
     )
-    return replace(second, cost=answer.cost + second.cost) if second else answer
+    if second is None:
+        return answer
+    return replace(
+        second, cost=answer.cost + second.cost, remember=second.remember or answer.remember
+    )

@@ -156,6 +156,8 @@ class ChatService:
         if answer.is_real:
             await self._note_serious(server_id, channel_id)
             return NOTHING
+        if answer.remember:
+            await self._memory.remember(server_id, person_id, answer.remember, chat)
         return self._check(answer)
 
     def _check(self, answer: Answer) -> Reply:

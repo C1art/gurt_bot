@@ -340,6 +340,22 @@ def test_ai_sees_what_gurt_remembers(room: Room) -> None:
     assert chat.index("soup is a drink") < chat.index("The chat:") < chat.index("sam: hi gurt")
 
 
+def test_gurt_remembers_what_it_is_asked_to(room: Room) -> None:
+    room.ai.first_answers = [Answer(cost=0, text="fine", remember="sam hates soup")]
+
+    assert room.say("remember that i hate soup") == Reply("fine")
+    room.say("hi")
+    assert "- sam hates soup" in room.ai.asked[1][1]
+
+
+def test_nothing_is_remembered_from_a_serious_message(room: Room) -> None:
+    room.ai.answer = Answer(cost=0, is_real=True, remember="sam hates soup")
+    room.say()
+
+    with pytest.raises(UserError, match="don't remember anything"):
+        room.run(room.memory.get_page(SERVER, 1))
+
+
 def test_opting_out_makes_gurt_forget(room: Room) -> None:
     make_memory(room)
     room.run(room.service.opt_out(SERVER, ALEX))

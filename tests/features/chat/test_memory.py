@@ -121,17 +121,20 @@ def test_notes_wait_until_the_chat_is_quiet(diary: Diary) -> None:
         assert len(diary.ai.asked) == asked
 
 
-def test_endless_chat_gets_notes_after_two_hours(diary: Diary) -> None:
+def test_busy_chat_gets_notes_after_45_minutes(diary: Diary) -> None:
     diary.run(diary.service.note_visit(SERVER, CHANNEL, CHANNEL))
-    diary.now += timedelta(hours=2)
-    diary.finish(
-        [
-            ChatMessage(n, (GURT, SAM)[n % 2], "x", "x", START + timedelta(minutes=n * 5))
-            for n in range(25)
-        ]
-    )
+    # Only the latest messages are read, and the first of those was long after the start.
+    chat = [
+        ChatMessage(n, (ALEX, SAM)[n % 2], "x", f"message {n}", START + timedelta(seconds=n * 6))
+        for n in range(150, 450)
+    ]
+    diary.now += timedelta(minutes=44)
+    diary.finish(chat[:-10])
+    assert not diary.ai.asked
 
-    assert len(diary.ai.asked) == 1
+    diary.now += timedelta(minutes=10)
+    diary.finish(chat)
+    assert "message 449" in diary.ai.asked[0]
 
 
 @pytest.mark.parametrize(
@@ -191,6 +194,30 @@ def test_unwanted_notes_are_dropped(diary: Diary) -> None:
     diary.ai.answer = Notes(1000, [Note("soup war")], is_serious=True)
     diary.visit()
     assert diary.list() == []
+
+
+def test_people_can_ask_gurt_to_remember_something(diary: Diary) -> None:
+    messages = [ChatMessage(1, ALEX, "alex", "hi", START), ChatMessage(2, SAM, "sam", "x", START)]
+    chat = select_chat(messages, 2)
+    assert chat
+
+    for text in ("alex owes sam a soup", "bob hates soup", "alex has depression"):
+        diary.run(diary.service.remember(SERVER, SAM, text, chat))
+
+    # What isn't about anyone in the chat belongs to whoever asked.
+    assert [(memory.text, set(memory.people)) for memory in diary.list()] == [
+        ("bob hates soup", {SAM}),
+        (f"<@{ALEX}> owes <@{SAM}> a soup", {ALEX, SAM}),
+    ]
+
+
+def test_names_are_not_mistaken_for_private_topics(diary: Diary) -> None:
+    messages = [ChatMessage(1, SAM, "soup mom", "x", START)]
+    chat = select_chat(messages, 1)
+    assert chat
+    diary.run(diary.service.remember(SERVER, SAM, "soup mom loves soup", chat))
+
+    assert len(diary.list(SAM)) == 1
 
 
 def test_new_note_can_replace_only_an_old_one_it_saw(diary: Diary) -> None:

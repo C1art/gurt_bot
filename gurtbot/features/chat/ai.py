@@ -16,6 +16,7 @@ INPUT_PRICE = 100
 OUTPUT_PRICE = 500
 # Replies are a few words, but thinking counts towards this too.
 MAX_TOKENS = 1024
+MAX_NOTES_TOKENS = 2048
 TIMEOUT_SECONDS = 20
 # How long to stop asking after a refusal that won't fix itself, such as having no credit left.
 PAUSE_SECONDS = 10 * 60
@@ -34,8 +35,9 @@ _OUTPUT: OutputConfigParam = {
                 "mood": {"type": "string", "enum": ["bit", "real"]},
                 "say": {"type": "string"},
                 "react": {"type": "string", "enum": [NO_EMOJI, *EMOJI]},
+                "remember": {"type": "string"},
             },
-            "required": ["mood", "say", "react"],
+            "required": ["mood", "say", "react", "remember"],
             "additionalProperties": False,
         },
     },
@@ -77,6 +79,8 @@ class Answer:
     is_real: bool = False
     text: str = ""
     emoji: str = ""
+    # What someone asked Gurt to remember.
+    remember: str = ""
 
 
 @dataclass(frozen=True)
@@ -118,22 +122,22 @@ class Haiku:
         await self._client.close()
 
     async def ask(self, instructions: str, chat: str) -> Answer | None:
-        response = await self._request(instructions, chat, _OUTPUT)
+        response = await self._request(instructions, chat, _OUTPUT, MAX_TOKENS)
         return _read(response) if response else None
 
     async def take_notes(self, instructions: str, chat: str) -> Notes | None:
-        response = await self._request(instructions, chat, _NOTES_OUTPUT)
+        response = await self._request(instructions, chat, _NOTES_OUTPUT, MAX_NOTES_TOKENS)
         return _read_notes(response) if response else None
 
     async def _request(
-        self, instructions: str, content: str, output: OutputConfigParam
+        self, instructions: str, content: str, output: OutputConfigParam, max_tokens: int
     ) -> Message | None:
         if self._now() < self._paused_until:
             return None
         try:
             return await self._client.messages.create(
                 model=MODEL,
-                max_tokens=MAX_TOKENS,
+                max_tokens=max_tokens,
                 system=instructions,
                 messages=[{"role": "user", "content": content}],
                 output_config=output,
@@ -166,7 +170,9 @@ def _read(response: Message) -> Answer:
     answer = _read_json(response)
     try:
         emoji = answer["react"].replace(NO_EMOJI, "")
-        return Answer(cost, answer["mood"] == "real", answer["say"], emoji)
+        return Answer(
+            cost, answer["mood"] == "real", answer["say"], emoji, answer["remember"].strip()
+        )
     except KeyError:
         return Answer(cost)
 

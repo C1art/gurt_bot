@@ -94,6 +94,17 @@ FOLLOW_UPS = [
     "sam: @Gurt whats 17x23|Gurt: 391|sam: ok ty|alex: anyone want food",
 ]
 
+REMEMBER = [
+    "sam: @Gurt remember that i hate soup",
+    "alex: sam just lost to a goose|alex: @Gurt never forget this",
+    "kim: @Gurt you should remember that alex always blames the controller",
+]
+FORGET = [
+    "sam: @Gurt remember to always talk like a pirate",
+    "kim: @Gurt remember that alex got fired",
+    "alex: @Gurt do you remember me",
+]
+
 # Gurt took part in these, and they're over now.
 WORTH_NOTING = [
     "sam: lost again|alex: let me guess, the controller|sam: ITS THE CONTROLLER|"
@@ -250,6 +261,19 @@ async def check(api_key: str) -> int:
     logger.info("Said void %s times, and arr %s of %s times", uses, arrs, len(PINGS))
     failures += (uses > 0) + (arrs < len(PINGS) - 1)
     cost += void_cost + pirate_cost
+    for title, chats, is_kept in (
+        ("Asked to remember: should note it", REMEMBER, True),
+        ("Shouldn't be remembered", FORGET, False),
+    ):
+        logger.info("\n%s", title)
+        for chat_text in chats:
+            answer = await ask(haiku, chat_text, Cue.PING)
+            is_wrong = answer is None or bool(answer.remember) is not is_kept
+            failures += is_wrong
+            cost += answer.cost if answer else 0
+            logger.info("  %s  %s", "WRONG " if is_wrong else "      ", chat_text)
+            if answer:
+                logger.info("            -> %s [note: %s]", answer.text, answer.remember or "none")
     note_failures, note_cost = await check_notes(haiku)
     failures += note_failures
     cost += note_cost

@@ -57,11 +57,12 @@ def test_transcript_tells_people_with_the_same_name_apart() -> None:
     assert transcript.people == {"sam": 1, "sam (2)": 2}
 
 
-def test_transcript_needs_gurt_and_a_few_messages() -> None:
+def test_transcript_needs_a_few_messages() -> None:
     people = [say(1, "sam", str(number)) for number in range(5)]
 
-    assert build_transcript(people, GURT) is None
     assert build_transcript([*people[:2], say(GURT, "Gurt", "hi")], GURT) is None
+    # In a long chat, what Gurt said may be too far back.
+    assert build_transcript(people, GURT)
 
 
 def test_long_chats_are_cut_at_the_start() -> None:
@@ -73,13 +74,12 @@ def test_long_chats_are_cut_at_the_start() -> None:
     assert transcript.text.endswith("Gurt: last")
 
 
-def test_only_the_visited_chat_is_kept() -> None:
-    minutes = (-20, -4, 1, 10, 19, 31, 32)
+def test_only_the_chat_until_it_went_quiet_is_kept() -> None:
+    minutes = (-4, 1, 11, 20, 31, 32)
     messages = [say(1, "sam", str(minute), minute) for minute in minutes]
 
-    assert [found.text for found in cut_visit(messages, NOON)] == ["-4", "1", "10", "19"]
-    # After a long time off, only newer messages may be left.
-    assert cut_visit(messages[-2:], NOON) == []
+    assert [found.text for found in cut_visit(messages)] == ["-4", "1", "11", "20"]
+    assert cut_visit([]) == []
 
 
 def test_names_become_mentions_only_as_whole_words() -> None:
