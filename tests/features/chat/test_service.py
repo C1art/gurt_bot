@@ -6,12 +6,13 @@ import pytest
 
 from gurtbot.core.database import Sessions
 from gurtbot.core.errors import UserError
-from gurtbot.features.chat.ai import Answer
+from gurtbot.features.chat.ai import Answer, Notes
+from gurtbot.features.chat.memory import MemoryService
+from gurtbot.features.chat.pacing import MONTHLY_BUDGET
 from gurtbot.features.chat.prompt import DEFAULT_PERSONALITY, ChatMessage
 from gurtbot.features.chat.scoring import Cue
 from gurtbot.features.chat.service import (
     MAX_UNINVITED_PER_DAY,
-    MONTHLY_BUDGET,
     NOTHING,
     ChatService,
     Reply,
@@ -34,6 +35,9 @@ class FakeAi:
         self.asked.append((instructions, chat))
         return self.answer
 
+    async def take_notes(self, instructions: str, chat: str) -> Notes | None:
+        raise AssertionError("Only the memory service takes notes")
+
 
 class Room:
     """Runs the service synchronously, with defaults for the details a test doesn't care about."""
@@ -44,10 +48,16 @@ class Room:
         self.roll = 1.0
         self._sessions = sessions
         self._runner = runner
+        self.memory = MemoryService(sessions, self.ai, self.get_sayings, lambda: self.now)
         self.service = self.make_service()
 
     def make_service(self) -> ChatService:
-        return ChatService(self._sessions, self.ai, lambda: self.now, lambda: self.roll)
+        return ChatService(
+            self._sessions, self.ai, self.memory, lambda: self.now, lambda: self.roll
+        )
+
+    async def get_sayings(self, server_id: int) -> list[tuple[int, str]]:
+        return [(ALEX, "soup is a drink")]
 
     def run[T](self, awaitable: Awaitable[T]) -> T:
         async def wait() -> T:
@@ -289,6 +299,45 @@ def test_ai_is_told_when_nobody_pinged(room: Room) -> None:
     (pinged, _), (joining, _) = room.ai.asked
     assert "nobody pinged you" not in pinged
     assert "nobody pinged you" in joining
+
+
+def make_memory(room: Room) -> None:
+    """Let ALEX's message get an answer that makes people laugh."""
+    room.memory.watch_reply(
+        9, server_id=SERVER, person_id=ALEX, name="alex", said="is soup a drink", reply="no"
+    )
+    for person in (SAM, ALEX):
+        room.run(room.memory.add_reaction(9, person, "😂"))
+
+
+def test_ai_sees_what_gurt_remembers(room: Room) -> None:
+    make_memory(room)
+    room.say("hi gurt")
+
+    _, chat = room.ai.asked[0]
+    assert "- them: is soup a drink / you: no" in chat
+    assert "- soup is a drink" in chat
+    assert chat.index("soup is a drink") < chat.index("The chat:") < chat.index("sam: hi gurt")
+
+
+def test_opting_out_makes_gurt_forget(room: Room) -> None:
+    make_memory(room)
+    room.run(room.service.opt_out(SERVER, ALEX))
+    room.say("hi gurt")
+
+    assert "soup" not in room.ai.asked[0][1]
+    with pytest.raises(UserError, match="don't remember anything"):
+        room.run(room.memory.get_page(SERVER, 1))
+
+
+def test_nothing_is_noted_about_a_chat_that_turned_serious(room: Room) -> None:
+    room.run(room.memory.note_visit(SERVER, CHANNEL, CHANNEL))
+    room.run(room.memory.note_visit(SERVER, 6, 6))
+    room.ai.answer = Answer(0, is_real=True)
+    room.say()
+    room.now += timedelta(minutes=10)
+
+    assert [visit.channel_id for visit in room.run(room.memory.list_due_visits())] == [6]
 
 
 def test_server_can_be_turned_off_and_on_keeping_its_settings(room: Room) -> None:

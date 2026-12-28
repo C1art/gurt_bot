@@ -66,12 +66,12 @@ def select_chat(
     target = next((message for message in messages if message.id == target_id), None)
     if target is None:
         return None
-    target = _shorten(target, MAX_TARGET_LENGTH)
+    target = shorten(target, MAX_TARGET_LENGTH)
     space = MAX_CHAT_LENGTH - _length(target)
 
     kept_earlier: list[ChatMessage] = []
     for message in earlier:
-        short = _shorten(message, MAX_MESSAGE_LENGTH)
+        short = shorten(message, MAX_MESSAGE_LENGTH)
         if _length(short) <= space:
             space -= _length(short)
             kept_earlier.append(short)
@@ -84,7 +84,7 @@ def select_chat(
         elif next_sent_at - message.sent_at > SILENCE:
             break
         else:
-            short = _shorten(message, MAX_MESSAGE_LENGTH)
+            short = shorten(message, MAX_MESSAGE_LENGTH)
             # Once one doesn't fit, only the target is still added, so that there are no gaps.
             space = space - _length(short) if _length(short) <= space else 0
             if space:
@@ -98,30 +98,30 @@ def select_chat(
 def format_chat(chat: Chat) -> str:
     parts: list[str] = []
     if chat.earlier:
-        parts += ["Earlier:", *map(_format, chat.earlier), "", "Now:"]
+        parts += ["Earlier:", *map(format_message, chat.earlier), "", "Now:"]
     previous: datetime | None = None
     for message in chat.recent:
         if previous and message.sent_at - previous >= NOTABLE_BREAK:
             minutes = round((message.sent_at - previous).total_seconds() / 60)
             parts.append(f"({minutes} minutes later)")
-        parts.append(_format(message))
+        parts.append(format_message(message))
         previous = message.sent_at
-    parts += ["", f"Answer this message: {_format(chat.target)}"]
+    parts += ["", f"Answer this message: {format_message(chat.target)}"]
     return "\n".join(parts)
 
 
-def _format(message: ChatMessage) -> str:
-    name = _one_line(message.name)
+def format_message(message: ChatMessage, name: str | None = None) -> str:
+    name = _one_line(name or message.name)
     if message.reply_to:
         name += f" (to {_one_line(message.reply_to)})"
     return f"{name}: {message.text}"
 
 
 def _length(message: ChatMessage) -> int:
-    return len(_format(message)) + 1
+    return len(format_message(message)) + 1
 
 
-def _shorten(message: ChatMessage, length: int) -> ChatMessage:
+def shorten(message: ChatMessage, length: int) -> ChatMessage:
     # On one line, so nobody can fake messages from other people.
     text = _one_line(message.text)
     if len(text) > length:

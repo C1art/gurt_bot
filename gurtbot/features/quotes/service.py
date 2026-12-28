@@ -12,6 +12,7 @@ from gurtbot.features.quotes.repo import QuoteRepo
 MAX_TEXT_LENGTH = 1000
 PAGE_SIZE = 10
 TOP_SIZE = 10
+SAYINGS_SIZE = 10
 DAY = timedelta(days=1)
 MONTH = timedelta(days=30)
 
@@ -120,6 +121,12 @@ class QuoteService:
         if quote is None:
             raise _nothing_found(person_id, None)
         return quote
+
+    async def get_sayings(self, server_id: int) -> Sequence[tuple[int, str]]:
+        """Return a few random quotes as pairs of a person and a text."""
+        async with self._sessions() as session:
+            quotes = await QuoteRepo(session).list_random(server_id, SAYINGS_SIZE)
+        return [(quote.person_id, quote.text) for quote in quotes]
 
     async def get_page(
         self, server_id: int, number: int, *, person_id: int | None = None, text: str | None = None

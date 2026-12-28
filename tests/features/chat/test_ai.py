@@ -7,7 +7,7 @@ import anthropic
 import httpx2
 import pytest
 
-from gurtbot.features.chat.ai import PAUSE_SECONDS, Answer, Haiku
+from gurtbot.features.chat.ai import PAUSE_SECONDS, Answer, Haiku, Note, Notes
 
 
 # Any: request and response bodies are nested JSON.
@@ -79,6 +79,19 @@ def test_unusable_answer_says_nothing_but_still_costs(response: httpx2.Response)
     answer = asyncio.run(make_haiku(lambda _: response).ask("", ""))
 
     assert answer == Answer(cost=150_000)
+
+
+def test_notes_are_read_with_their_cost() -> None:
+    note = {"text": "sam hates soup", "about": ["sam"], "replaces": 4}
+    good = make_response({"serious": False, "notes": [note]})
+    bad = make_response("", "refusal")
+
+    async def ask(response: httpx2.Response) -> Notes | None:
+        return await make_haiku(lambda _: response).take_notes("", "")
+
+    assert asyncio.run(ask(good)) == Notes(150_000, [Note("sam hates soup", ["sam"], 4)])
+    assert asyncio.run(ask(bad)) == Notes(150_000)
+    assert asyncio.run(ask(make_error(500))) is None
 
 
 def test_rejected_request_pauses_chat_and_says_why(caplog: pytest.LogCaptureFixture) -> None:

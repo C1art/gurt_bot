@@ -365,3 +365,14 @@ def test_other_servers_never_see_the_quote(book: Book) -> None:
         with pytest.raises(UserError):
             book.run(look_up())
     assert book.run(service.get(SERVER, 1)).text == "hello"
+
+
+def test_sayings_are_random_quotes_from_one_server(book: Book) -> None:
+    book.save_many(30)
+    book.save("elsewhere", server=2)
+
+    sayings = book.run(book.service.get_sayings(SERVER))
+
+    assert len(set(sayings)) == 10
+    assert {person for person, _ in sayings} == {KIM}
+    assert "elsewhere" not in {text for _, text in sayings}

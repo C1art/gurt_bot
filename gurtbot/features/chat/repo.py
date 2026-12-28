@@ -67,7 +67,13 @@ class ChatRepo:
         )
 
     async def add_call(
-        self, server_id: int, person_id: int, called_at: datetime, *, is_invited: bool
+        self,
+        server_id: int,
+        person_id: int | None,
+        called_at: datetime,
+        *,
+        is_invited: bool,
+        is_counted: bool = True,
     ) -> int:
         """Return the call's ID."""
         query = (
@@ -77,6 +83,7 @@ class ChatRepo:
                 person_id=person_id,
                 called_at=called_at,
                 is_invited=is_invited,
+                is_counted=is_counted,
             )
             .returning(ChatCall.id)
         )

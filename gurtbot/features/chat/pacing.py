@@ -3,6 +3,9 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
 DAY = timedelta(days=1)
+MONTH = timedelta(days=30)
+# For all servers together, in billionths of a dollar.
+MONTHLY_BUDGET = 2_000_000_000
 # When the daily numbers start over. It's the middle of the night all over North America.
 RESET_TIME = time(10)
 

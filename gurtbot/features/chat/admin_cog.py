@@ -6,9 +6,10 @@ from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.errors import handle_interaction_error
-from gurtbot.core.views import TemporaryView
-from gurtbot.features.chat.cog import TalkChannel, get_server
+from gurtbot.core.views import DeleteView, TemporaryView
+from gurtbot.features.chat.cog import MemoryNumber, TalkChannel, get_server, show_memories
 from gurtbot.features.chat.joining import JoinService
+from gurtbot.features.chat.memory import MemoryService
 from gurtbot.features.chat.pacing import SERVER_PACE
 from gurtbot.features.chat.service import ChatService
 
@@ -19,9 +20,10 @@ MAX_PERSONALITY_LENGTH = 4000
 
 @app_commands.default_permissions(administrator=True)
 class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gurt talks"):
-    def __init__(self, service: ChatService, joining: JoinService) -> None:
+    def __init__(self, service: ChatService, joining: JoinService, memory: MemoryService) -> None:
         self._service = service
         self._joining = joining
+        self._memory = memory
 
     # The default permissions only hide the commands, and servers can override them.
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
@@ -121,7 +123,31 @@ class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gu
     async def personality_reset(self, interaction: discord.Interaction[GurtBot]) -> None:
         await interaction.response.send_message(
             "Go back to the default personality?",
-            view=ResetView(interaction, self._service, get_server(interaction).id),
+            view=ResetView(interaction, self._service, self._memory, get_server(interaction).id),
+            ephemeral=True,
+        )
+
+    @app_commands.command(description="Show everything Gurt remembers on this server")
+    async def memories(self, interaction: discord.Interaction[GurtBot]) -> None:
+        await show_memories(interaction, self._memory)
+
+    @app_commands.command(description="Delete one memory, or all of them")
+    @app_commands.describe(number="Its number in /gurt-admin memories; leave empty for all")
+    async def forget(
+        self, interaction: discord.Interaction[GurtBot], number: MemoryNumber | None = None
+    ) -> None:
+        server_id = get_server(interaction).id
+        if number is not None:
+            await self._memory.forget(server_id, number)
+            await interaction.response.send_message(f"I forgot #{number}.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "Permanently delete everything I remember on this server?",
+            view=DeleteView(
+                interaction,
+                "Everything I remembered",
+                lambda: self._memory.forget_all(server_id),
+            ),
             ephemeral=True,
         )
 
@@ -155,10 +181,15 @@ class PersonalityForm(discord.ui.Modal):
 
 class ResetView(TemporaryView):
     def __init__(
-        self, interaction: discord.Interaction[GurtBot], service: ChatService, server_id: int
+        self,
+        interaction: discord.Interaction[GurtBot],
+        service: ChatService,
+        memory: MemoryService,
+        server_id: int,
     ) -> None:
         super().__init__(interaction, timeout=RESET_TIMEOUT)
         self._service = service
+        self._memory = memory
         self._server_id = server_id
 
     @discord.ui.button(label="Reset", style=discord.ButtonStyle.danger)
@@ -167,6 +198,19 @@ class ResetView(TemporaryView):
         self.stop()
         await interaction.response.edit_message(
             content="Back to the default. `/gurt-admin personality-undo` takes it back.", view=None
+        )
+
+    @discord.ui.button(label="Reset and forget everything", style=discord.ButtonStyle.danger)
+    async def confirm_and_forget(
+        self, interaction: discord.Interaction, _: discord.ui.Button[Self]
+    ) -> None:
+        await self._service.reset_personality(self._server_id, interaction.user.id)
+        await self._memory.forget_all(self._server_id)
+        self.stop()
+        await interaction.response.edit_message(
+            content="Back to the default, and I forgot everything. "
+            "`/gurt-admin personality-undo` only brings back the personality.",
+            view=None,
         )
 
     @discord.ui.button(label="Cancel")

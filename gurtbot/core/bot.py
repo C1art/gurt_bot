@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import discord
@@ -41,6 +41,8 @@ class GurtBot(commands.Bot):
         self.command_ids: dict[str, int] = {}
         # Lets a feature hold back other features' automatic replies to a message.
         self.reply_checks: list[Callable[[discord.Message], Awaitable[bool]]] = []
+        # Lets features offer random things that people said in a server, with who said them.
+        self.saying_sources: list[Callable[[int], Awaitable[Sequence[tuple[int, str]]]]] = []
 
     async def setup_hook(self) -> None:
         await self.load_features()
@@ -68,6 +70,10 @@ class GurtBot(commands.Bot):
             if not await check(message):
                 return False
         return True
+
+    async def get_sayings(self, server_id: int) -> Sequence[tuple[int, str]]:
+        """Return random things that people said in a server, with who said them."""
+        return [saying for source in self.saying_sources for saying in await source(server_id)]
 
     async def sync_commands(self) -> None:
         try:

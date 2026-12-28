@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+import textwrap
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
@@ -9,8 +10,11 @@ from discord import app_commands
 from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
+from gurtbot.core.views import DeleteView, Page, show_pages
 from gurtbot.features.chat.joining import JoinService
+from gurtbot.features.chat.memory import MemoryService
 from gurtbot.features.chat.prompt import ChatMessage
+from gurtbot.features.chat.recall import Memory
 from gurtbot.features.chat.scoring import Cue, has_name
 from gurtbot.features.chat.service import NOTHING, ChannelState, ChatService, Reply
 
@@ -26,6 +30,9 @@ NEEDED_PERMISSIONS = discord.Permissions(
     view_channel=True, send_messages=True, read_message_history=True
 )
 
+# The upper bound is the largest number Discord accepts.
+MemoryNumber = app_commands.Range[int, 1, 2**53 - 1]
+
 type TalkChannel = (
     discord.TextChannel | discord.VoiceChannel | discord.StageChannel | discord.ForumChannel
 )
@@ -37,11 +44,13 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
         bot: GurtBot,
         service: ChatService,
         joining: JoinService,
+        memory: MemoryService,
         on_unload: Callable[[], Awaitable[None]],
     ) -> None:
         self._bot = bot
         self._service = service
         self._joining = joining
+        self._memory = memory
         self._on_unload = on_unload
         # Channels where an answer is being made, and the newest message waiting for one.
         self._busy: set[int] = set()
@@ -143,34 +152,26 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
             server_id=server_id,
             channel_id=settings_channel_id(message.channel),
             person_id=message.author.id,
-            messages=self._read(history[::-1]),
+            messages=read_messages(history[::-1], self._bot.user),
             target_id=message.id,
-            earlier=self._read([replied_to] if replied_to else []),
+            earlier=read_messages([replied_to] if replied_to else [], self._bot.user),
             cue=cue,
         )
-        await _post(message, reply)
+        posted = await _post(message, reply)
         if reply != NOTHING:
             await self._joining.note_reply(server_id, message.channel.id, message.author.id, cue)
-
-    def _read(self, messages: Sequence[discord.Message]) -> list[ChatMessage]:
-        return [
-            ChatMessage(
-                id=message.id,
-                author_id=message.author.id,
-                name=self._name(message.author),
-                text=text,
-                sent_at=message.created_at,
-                reply_to=self._name(replied_to.author)
-                if (replied_to := _get_replied_to(message))
-                else None,
+        if posted:
+            self._memory.watch_reply(
+                posted.id,
+                server_id=server_id,
+                person_id=message.author.id,
+                name=message.author.display_name,
+                said=read_text(message),
+                reply=reply.text,
             )
-            for message in messages
-            if (text := read_text(message))
-        ]
-
-    def _name(self, user: discord.User | discord.Member) -> str:
-        is_me = self._bot.user is not None and user.id == self._bot.user.id
-        return "Gurt" if is_me else user.display_name
+            await self._memory.note_visit(
+                server_id, settings_channel_id(message.channel), message.channel.id
+            )
 
     @app_commands.command(description="Make Gurt stay quiet in this channel for a while")
     @app_commands.describe(hours="How long, 3 hours if left empty")
@@ -204,12 +205,37 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
             embed.set_footer(text="An admin turned Gurt's chatting off on this whole server.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    @app_commands.command(description="Show what Gurt remembers about you")
+    async def memories(self, interaction: discord.Interaction[GurtBot]) -> None:
+        await show_memories(interaction, self._memory, interaction.user.id)
+
+    @app_commands.command(description="Make Gurt forget something about you, or everything")
+    @app_commands.describe(number="Its number in /gurt memories; leave empty for everything")
+    async def forget(
+        self, interaction: discord.Interaction[GurtBot], number: MemoryNumber | None = None
+    ) -> None:
+        server_id, person_id = get_server(interaction).id, interaction.user.id
+        if number is not None:
+            await self._memory.forget(server_id, number, person_id)
+            await interaction.response.send_message(f"I forgot #{number}.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "Permanently delete everything I remember about you?",
+            view=DeleteView(
+                interaction,
+                "Everything I remembered about you",
+                lambda: self._memory.forget_all(server_id, person_id),
+            ),
+            ephemeral=True,
+        )
+
     @app_commands.command(name="opt-out", description="Keep your messages away from Gurt's AI")
     async def opt_out(self, interaction: discord.Interaction[GurtBot]) -> None:
         await self._service.opt_out(get_server(interaction).id, interaction.user.id)
         await interaction.response.send_message(
-            "Your messages won't be sent to the AI anymore, and I won't answer you. "
-            "Commands still work, and `/gurt opt-in` undoes this.",
+            "Your messages won't be sent to the AI anymore, and I won't answer you. I also forgot "
+            "everything I remembered about you. Commands still work, and `/gurt opt-in` lets me "
+            "talk with you again.",
             ephemeral=True,
         )
 
@@ -219,7 +245,36 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
         await interaction.response.send_message("I can talk with you again.", ephemeral=True)
 
 
-async def _post(message: discord.Message, reply: Reply) -> None:
+async def show_memories(
+    interaction: discord.Interaction[GurtBot], memory: MemoryService, person_id: int | None = None
+) -> None:
+    """Privately show what Gurt remembers about one person, or about everyone."""
+    server_id = get_server(interaction).id
+
+    async def load(number: int) -> Page:
+        page = await memory.get_page(server_id, number, person_id)
+        embed = discord.Embed(
+            title=f"What Gurt remembers ({page.total})",
+            description="\n".join(_describe_memory(found) for found in page.memories),
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text=f"Page {page.number} of {page.count}")
+        return Page(embed, page.number, page.count)
+
+    await show_pages(interaction, load)
+
+
+def _describe_memory(memory: Memory) -> str:
+    text = discord.utils.escape_markdown(memory.text)
+    if memory.reply is None:
+        return f"**#{memory.id}** {text}"
+    # A page of long replies wouldn't fit in an embed.
+    reply = discord.utils.escape_markdown(textwrap.shorten(memory.reply, 100, placeholder="…"))
+    return f"**#{memory.id}** 😂 “{text}” → “{reply}”"
+
+
+async def _post(message: discord.Message, reply: Reply) -> discord.Message | None:
+    """Return the message with the reply's text, if it has any."""
     if reply.emoji:
         try:
             await message.add_reaction(reply.emoji)
@@ -227,15 +282,14 @@ async def _post(message: discord.Message, reply: Reply) -> None:
             # Reacting has its own permission, so the text may still work.
             logger.warning("Not allowed to add reactions: channel=%s", message.channel.id)
     if not reply.text:
-        return
+        return None
     async with message.channel.typing():
         await asyncio.sleep(min(len(reply.text) * TYPING_SECONDS_PER_LETTER, MAX_TYPING_SECONDS))
     nobody = discord.AllowedMentions.none()
     is_newest = getattr(message.channel, "last_message_id", None) == message.id
     if is_newest:
-        await message.channel.send(reply.text, allowed_mentions=nobody)
-    else:
-        await message.reply(reply.text, allowed_mentions=nobody)
+        return await message.channel.send(reply.text, allowed_mentions=nobody)
+    return await message.reply(reply.text, allowed_mentions=nobody)
 
 
 def _get_replied_to(message: discord.Message) -> discord.Message | None:
@@ -244,6 +298,30 @@ def _get_replied_to(message: discord.Message) -> discord.Message | None:
         return None
     resolved = message.reference.resolved
     return resolved if isinstance(resolved, discord.Message) else None
+
+
+def read_messages(
+    messages: Sequence[discord.Message], me: discord.ClientUser | None
+) -> list[ChatMessage]:
+    """Turn messages into what the AI sees, leaving out those that say nothing."""
+
+    def get_name(user: discord.User | discord.Member) -> str:
+        return "Gurt" if me is not None and user.id == me.id else user.display_name
+
+    return [
+        ChatMessage(
+            id=message.id,
+            author_id=message.author.id,
+            name=get_name(message.author),
+            text=text,
+            sent_at=message.created_at,
+            reply_to=get_name(replied_to.author)
+            if (replied_to := _get_replied_to(message))
+            else None,
+        )
+        for message in messages
+        if (text := read_text(message))
+    ]
 
 
 def read_text(message: discord.Message) -> str:

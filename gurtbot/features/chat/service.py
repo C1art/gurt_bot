@@ -8,8 +8,17 @@ from gurtbot.core.database import Sessions
 from gurtbot.core.errors import UserError
 from gurtbot.features.chat.ai import Ai, Answer
 from gurtbot.features.chat.filters import is_clearly_serious, mentions_self_harm
+from gurtbot.features.chat.memory import MemoryService
+from gurtbot.features.chat.memory_repo import MemoryRepo
 from gurtbot.features.chat.models import ChatChannel, ChatPersonality
-from gurtbot.features.chat.pacing import DAY, PERSON_PACE, SERVER_PACE, count_today
+from gurtbot.features.chat.pacing import (
+    DAY,
+    MONTH,
+    MONTHLY_BUDGET,
+    PERSON_PACE,
+    SERVER_PACE,
+    count_today,
+)
 from gurtbot.features.chat.prompt import (
     DEFAULT_PERSONALITY,
     ChatMessage,
@@ -17,14 +26,12 @@ from gurtbot.features.chat.prompt import (
     format_chat,
     select_chat,
 )
+from gurtbot.features.chat.recall import format_recall
 from gurtbot.features.chat.repo import ChatRepo
 from gurtbot.features.chat.scoring import Cue
 
 logger = logging.getLogger(__name__)
 
-MONTH = timedelta(days=30)
-# For all servers together, in billionths of a dollar.
-MONTHLY_BUDGET = 2_000_000_000
 SERIOUS_TIME = timedelta(hours=1)
 MAX_REPLY_LENGTH = 300
 # How often a reply with text may also come with an emoji.
@@ -69,11 +76,13 @@ class ChatService:
         self,
         sessions: Sessions,
         ai: Ai,
+        memory: MemoryService,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         roll: Callable[[], float] = random.random,
     ) -> None:
         self._sessions = sessions
         self._ai = ai
+        self._memory = memory
         self._now = now
         self._roll = roll
         # When each person was last told that there are no replies left.
@@ -119,7 +128,8 @@ class ChatService:
                 return NOTHING
             return await self._say_out_of_replies(server_id, channel_id, person_id)
         instructions = build_instructions(await self.get_personality(server_id), cue)
-        answer = await self._ai.ask(instructions, format_chat(chat))
+        recall = await self._memory.recall(server_id, chat, hidden)
+        answer = await self._ai.ask(instructions, format_recall(recall) + format_chat(chat))
         async with self._sessions.begin() as session:
             if answer is None:
                 await ChatRepo(session).delete_call(call_id)
@@ -195,6 +205,8 @@ class ChatService:
         async with self._sessions.begin() as session:
             channel = await ChatRepo(session).lock_channel(server_id, channel_id)
             channel.serious_until = self._now() + SERIOUS_TIME
+            # Nothing from such a conversation is remembered.
+            await MemoryRepo(session).delete_visits_under(server_id, channel_id)
 
     async def can_answer(
         self, server_id: int, channel_id: int, person_id: int, *, is_invited: bool = True
@@ -266,6 +278,7 @@ class ChatService:
     async def opt_out(self, server_id: int, person_id: int) -> None:
         async with self._sessions.begin() as session:
             await ChatRepo(session).add_opt_out(server_id, person_id)
+        await self._memory.forget_all(server_id, person_id)
 
     async def opt_in(self, server_id: int, person_id: int) -> None:
         async with self._sessions.begin() as session:
