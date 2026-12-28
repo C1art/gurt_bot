@@ -27,6 +27,11 @@ from gurtbot.features.chat.prompt import (
     select_chat,
 )
 from gurtbot.features.chat.recall import format_recall
+from gurtbot.features.chat.repetition import (
+    ask_without_repeating,
+    find_worn_out_words,
+    hide_old_replies,
+)
 from gurtbot.features.chat.repo import ChatRepo
 from gurtbot.features.chat.scoring import Cue
 
@@ -114,8 +119,14 @@ class ChatService:
         if is_dark and cue is not Cue.PING:
             return NOTHING
 
+        personality = await self._find_personality(server_id)
+        changed_at = personality.changed_at if personality else None
         chat = select_chat(
-            [message for message in messages if message.author_id not in hidden],
+            [
+                message
+                for message in hide_old_replies(messages, changed_at)
+                if message.author_id not in hidden
+            ],
             target_id,
             [message for message in earlier if message.author_id not in hidden],
         )
@@ -127,9 +138,14 @@ class ChatService:
             if is_dark or cue is not Cue.PING:
                 return NOTHING
             return await self._say_out_of_replies(server_id, channel_id, person_id)
-        instructions = build_instructions(await self.get_personality(server_id), cue)
-        recall = await self._memory.recall(server_id, chat, hidden)
-        answer = await self._ai.ask(instructions, format_recall(recall) + format_chat(chat))
+        worn_out = find_worn_out_words(messages)
+        recall = await self._memory.recall(server_id, chat, hidden, worn_out, changed_at)
+        answer = await ask_without_repeating(
+            self._ai,
+            build_instructions(_get_text(personality), cue),
+            format_recall(recall) + format_chat(chat),
+            worn_out,
+        )
         async with self._sessions.begin() as session:
             if answer is None:
                 await ChatRepo(session).delete_call(call_id)
@@ -296,9 +312,13 @@ class ChatService:
         )
 
     async def get_personality(self, server_id: int) -> str:
+        return _get_text(await self._find_personality(server_id))
+
+    async def _find_personality(self, server_id: int) -> ChatPersonality | None:
+        """Return the latest version, or None if it was never changed."""
         async with self._sessions() as session:
             versions = await ChatRepo(session).list_personalities(server_id)
-        return (versions[0].text if versions else None) or DEFAULT_PERSONALITY
+        return versions[0] if versions else None
 
     async def set_personality(self, server_id: int, person_id: int, text: str) -> None:
         text = text.strip()
@@ -336,3 +356,7 @@ class ChatService:
             if not versions:
                 raise UserError("There's no change to undo.")
             await repo.delete_personalities([versions[0].id])
+
+
+def _get_text(personality: ChatPersonality | None) -> str:
+    return (personality.text if personality else None) or DEFAULT_PERSONALITY

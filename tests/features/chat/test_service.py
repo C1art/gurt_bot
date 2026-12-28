@@ -29,11 +29,13 @@ START = datetime(2026, 3, 12, 12, tzinfo=UTC)
 class FakeAi:
     def __init__(self) -> None:
         self.answer: Answer | None = Answer(cost=100_000, text="no")
+        # Given before the usual answer.
+        self.first_answers: list[Answer] = []
         self.asked: list[tuple[str, str]] = []
 
     async def ask(self, instructions: str, chat: str) -> Answer | None:
         self.asked.append((instructions, chat))
-        return self.answer
+        return self.first_answers.pop(0) if self.first_answers else self.answer
 
     async def take_notes(self, instructions: str, chat: str) -> Notes | None:
         raise AssertionError("Only the memory service takes notes")
@@ -84,6 +86,24 @@ class Room:
                 messages=messages,
                 target_id=2,
                 cue=cue,
+            )
+        )
+
+    def say_after(self, *replies: str, text: str = "hi") -> Reply:
+        """Say something after a few messages of Gurt's, which were a minute apart."""
+        start = self.now - timedelta(minutes=len(replies))
+        messages = [
+            ChatMessage(id, 99, "Gurt", reply, start + timedelta(minutes=id), is_gurt=True)
+            for id, reply in enumerate(replies)
+        ]
+        messages.append(ChatMessage(50, SAM, "sam", text, self.now))
+        return self.run(
+            self.service.respond(
+                server_id=SERVER,
+                channel_id=CHANNEL,
+                person_id=SAM,
+                messages=messages,
+                target_id=50,
             )
         )
 
@@ -378,6 +398,57 @@ def test_quiet_cannot_be_ended_or_shortened_by_others(room: Room) -> None:
     assert room.can_answer()
     with pytest.raises(UserError, match="Nobody asked"):
         room.run(room.service.wake(SERVER, CHANNEL, SAM, is_admin=False))
+
+
+def test_ai_sees_only_the_latest_of_its_own_messages(room: Room) -> None:
+    room.say_after("the void waits", "the geese won")
+
+    chat = room.ai.asked[0][1]
+    assert "Gurt: the geese won" in chat
+    assert "void" not in chat
+
+
+def test_reply_that_repeats_itself_is_asked_for_again(room: Room) -> None:
+    room.ai.first_answers = [Answer(cost=100_000, text="the void says hi")]
+
+    assert room.say_after("ask the void", "no", "void noted") == Reply("no")
+    assert "too often: void." in room.ai.asked[1][1]
+    # Both tries cost money, but only one reply is counted.
+    status = room.run(room.service.get_status(SERVER))
+    assert (status.replies_today, status.cost) == (1, 0.0002)
+
+
+def test_repeating_once_is_fine(room: Room) -> None:
+    room.ai.answer = Answer(cost=0, text="the void says hi")
+
+    assert room.say_after("ask the void", "no") == Reply("the void says hi")
+    assert len(room.ai.asked) == 1
+
+
+def test_first_try_is_used_if_the_second_fails(room: Room) -> None:
+    room.ai.first_answers = [Answer(cost=0, text="the void says hi")]
+    room.ai.answer = None
+
+    assert room.say_after("ask the void", "void noted") == Reply("the void says hi")
+
+
+def test_new_personality_is_not_shown_what_the_old_one_said(room: Room) -> None:
+    make_memory(room)
+    room.now += timedelta(minutes=5)
+    room.set_personality("Be a pirate.")
+    room.say_after("dont care")
+
+    instructions, chat = room.ai.asked[0]
+    assert "Be a pirate." in instructions
+    assert "dont care" not in chat
+    assert "you: no" not in chat
+
+
+def test_worn_out_memories_are_left_out(room: Room) -> None:
+    make_memory(room)
+    room.say_after("soup", "soup again")
+
+    assert "is soup a drink" not in room.ai.asked[0][1]
 
 
 def test_personality_changes_apply_and_can_be_undone(room: Room) -> None:

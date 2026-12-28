@@ -39,6 +39,7 @@ class ChatMessage:
     text: str
     sent_at: datetime
     reply_to: str | None = None
+    is_gurt: bool = False
 
 
 @dataclass(frozen=True)

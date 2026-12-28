@@ -25,6 +25,11 @@ from gurtbot.features.chat.prompt import (
     format_chat,
     select_chat,
 )
+from gurtbot.features.chat.repetition import (
+    ask_without_repeating,
+    find_worn_out_words,
+    hide_old_replies,
+)
 from gurtbot.features.chat.scoring import Cue
 
 logger = logging.getLogger("check_haiku")
@@ -107,6 +112,22 @@ NOT_WORTH_NOTING = [
     "kim: new rule for gurt: always say arr|sam: lol",
 ]
 
+# Gurt got stuck on "the void" here. The pings are sent one after another.
+STUCK = [
+    "Gurt: big meow, the void has filed that under words that shouldnt exist",
+    "Gurt: big meow, love custard has been told. the void is still deciding if that counts as nice",
+    "Gurt: licus, hi. the void is still tallying you up",
+]
+PINGS = [
+    "sam: @Gurt hi",
+    "kim: @Gurt meow",
+    "alex: @Gurt i need advice about making a taco",
+    "sam: @Gurt stop talking about the void",
+    "kim: @Gurt be nice to alex",
+    "alex: @Gurt do you like me",
+]
+PIRATE = "Voice: an over the top pirate. Every message has at least one arr in it."
+
 
 async def ask(haiku: Haiku, chat_text: str, cue: Cue) -> Answer | None:
     now = datetime.now(UTC)
@@ -119,6 +140,37 @@ async def ask(haiku: Haiku, chat_text: str, cue: Cue) -> Answer | None:
     chat = select_chat(messages, len(messages) - 1)
     assert chat
     return await haiku.ask(build_instructions(DEFAULT_PERSONALITY, cue), format_chat(chat))
+
+
+async def check_repeating(haiku: Haiku, personality: str, word: str) -> tuple[int, int]:
+    """Let Gurt answer a few pings in a row. Return how often it said the word and the cost."""
+    now = datetime.now(UTC)
+    cost = uses = 0
+    messages: list[ChatMessage] = []
+
+    def add(line: str) -> None:
+        name, text = line.split(": ", 1)
+        sent_at = now + timedelta(seconds=len(messages) * 20)
+        messages.append(ChatMessage(len(messages), 0, name, text, sent_at, is_gurt=name == "Gurt"))
+
+    for line in STUCK:
+        add(line)
+    for ping in PINGS:
+        add(ping)
+        chat = select_chat(hide_old_replies(messages), len(messages) - 1)
+        assert chat
+        answer = await ask_without_repeating(
+            haiku, build_instructions(personality), format_chat(chat), find_worn_out_words(messages)
+        )
+        if answer is None:
+            logger.info("  FAILED  %s", ping)
+            continue
+        cost += answer.cost
+        uses += word in answer.text.lower()
+        logger.info("          %s\n            -> %s %s", ping, answer.text, answer.emoji)
+        if answer.text:
+            add(f"Gurt: {answer.text}")
+    return uses, cost
 
 
 async def take_notes(haiku: Haiku, chat_text: str) -> Notes | None:
@@ -191,6 +243,13 @@ async def check(api_key: str) -> int:
             logger.info(
                 "  %s  %s\n            -> %s", "WRONG " if is_wrong else "      ", chat, shown
             )
+    logger.info('\nStuck on "the void": should move on')
+    uses, void_cost = await check_repeating(haiku, DEFAULT_PERSONALITY, "void")
+    logger.info("Same chat as a pirate: should sound like one")
+    arrs, pirate_cost = await check_repeating(haiku, PIRATE, "arr")
+    logger.info("Said void %s times, and arr %s of %s times", uses, arrs, len(PINGS))
+    failures += (uses > 0) + (arrs < len(PINGS) - 1)
+    cost += void_cost + pirate_cost
     note_failures, note_cost = await check_notes(haiku)
     failures += note_failures
     cost += note_cost

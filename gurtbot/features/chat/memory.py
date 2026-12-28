@@ -2,7 +2,7 @@ import logging
 import random
 import re
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -29,7 +29,7 @@ from gurtbot.features.chat.notes import (
 )
 from gurtbot.features.chat.pacing import MONTH, MONTHLY_BUDGET
 from gurtbot.features.chat.prompt import Chat, ChatMessage
-from gurtbot.features.chat.recall import Memory, Recall, pick_notes
+from gurtbot.features.chat.recall import Memory, Recall, get_words, pick_notes
 from gurtbot.features.chat.repo import ChatRepo
 
 logger = logging.getLogger(__name__)
@@ -95,15 +95,27 @@ class MemoryService:
         # Recent replies by message ID. After a restart, laughs at older ones aren't noticed.
         self._watched: OrderedDict[int, WatchedReply] = OrderedDict()
 
-    async def recall(self, server_id: int, chat: Chat, hidden: set[int]) -> Recall:
-        """Return what's worth remembering for a chat. Hidden people are left out."""
+    async def recall(
+        self,
+        server_id: int,
+        chat: Chat,
+        hidden: set[int],
+        worn_out: Set[str] = frozenset(),
+        since: datetime | None = None,
+    ) -> Recall:
+        """Return what's worth remembering for a chat.
+
+        Leaves out hidden people, worn out words, and replies of Gurt's from before since.
+        """
         now = self._now()
         async with self._sessions() as session:
             memories = await _load(MemoryRepo(session), server_id)
         memories = [
             memory
             for memory in memories
-            if memory.used_at > now - UNUSED_TIME and not hidden & memory.people.keys()
+            if memory.used_at > now - UNUSED_TIME
+            and not hidden & memory.people.keys()
+            and not worn_out & get_words(f"{memory.text} {memory.reply or ''}")
         ]
         names = {message.author_id: message.name for message in chat.messages}
         notes = pick_notes(
@@ -113,7 +125,11 @@ class MemoryService:
             text=" ".join(message.text for message in chat.messages),
             limit=MAX_RECALLED_NOTES,
         )
-        laughs = [memory for memory in memories if memory.reply is not None]
+        laughs = [
+            memory
+            for memory in memories
+            if memory.reply is not None and (since is None or memory.created_at >= since)
+        ]
         laughs = self._rng.sample(laughs, min(len(laughs), RECALLED_LAUGHS))
         if used := [memory.id for memory in (*notes, *laughs)]:
             async with self._sessions.begin() as session:
@@ -361,7 +377,14 @@ async def _load(repo: MemoryRepo, server_id: int) -> list[Memory]:
     for person in await repo.list_people(server_id):
         people.setdefault(person.memory_id, {})[person.person_id] = person.name
     return [
-        Memory(memory.id, memory.text, memory.reply, memory.used_at, _get(people, memory.id))
+        Memory(
+            memory.id,
+            memory.text,
+            memory.reply,
+            memory.created_at,
+            memory.used_at,
+            _get(people, memory.id),
+        )
         for memory in await repo.list_memories(server_id)
     ]
 

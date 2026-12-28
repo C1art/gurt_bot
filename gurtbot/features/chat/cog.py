@@ -318,6 +318,7 @@ def read_messages(
             reply_to=get_name(replied_to.author)
             if (replied_to := _get_replied_to(message))
             else None,
+            is_gurt=me is not None and message.author.id == me.id,
         )
         for message in messages
         if (text := read_text(message))
