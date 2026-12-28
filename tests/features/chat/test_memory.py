@@ -75,10 +75,7 @@ class Diary:
         self.visit(server=server)
 
     def list(self, person: int | None = None, *, server: int = SERVER) -> list[Memory]:
-        try:
-            return list(self.run(self.service.get_page(server, 1, person)).memories)
-        except UserError:
-            return []
+        return list(self.run(self.service.get_page(server, 1, person)).memories)
 
     def recall(self, text: str = "hi", *, hidden: set[int] | None = None) -> Recall:
         chat = select_chat([ChatMessage(1, SAM, "samuel", text, self.now)], 1)

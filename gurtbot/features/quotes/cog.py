@@ -11,9 +11,18 @@ from discord.ext import commands
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.cogs import AdminCog, get_server
 from gurtbot.core.errors import UserError
-from gurtbot.core.views import DeleteView, Page, TemporaryView, make_list_page, show_pages
+from gurtbot.core.views import (
+    Content,
+    DeleteView,
+    Page,
+    PagesView,
+    Panel,
+    TemporaryView,
+    make_list_page,
+)
 from gurtbot.features.quotes.models import Quote
 from gurtbot.features.quotes.service import (
+    DEFAULT_LIMITS,
     MAX_TEXT_LENGTH,
     Limits,
     QuotePage,
@@ -114,34 +123,24 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
         ]
         await interaction.edit_original_response(embed=_embed("Most quoted", "\n".join(lines)))
 
-    @app_commands.command(name="list", description="Browse all quotes, newest first")
-    @app_commands.describe(person="Only quotes from this person")
+    @app_commands.command(name="list", description="Browse or search all quotes, newest first")
+    @app_commands.describe(
+        person="Only quotes from this person", search="Only quotes containing this text"
+    )
     async def list_quotes(
-        self, interaction: discord.Interaction[GurtBot], person: discord.User | None = None
+        self,
+        interaction: discord.Interaction[GurtBot],
+        person: discord.User | None = None,
+        search: app_commands.Range[str, 1, 100] | None = None,
     ) -> None:
         server_id = get_server(interaction).id
         person_id = person.id if person else None
 
         async def load(number: int) -> Page:
-            page = await self._service.get_page(server_id, number, person_id=person_id)
-            return await _format_page(interaction, "Quotes", page)
+            page = await self._service.get_page(server_id, number, person_id=person_id, text=search)
+            return await _format_page(interaction, "Matching quotes" if search else "Quotes", page)
 
-        await show_pages(interaction, load)
-
-    @app_commands.command(description="Find quotes containing a word or phrase")
-    @app_commands.describe(text="The text to look for")
-    async def search(
-        self,
-        interaction: discord.Interaction[GurtBot],
-        text: app_commands.Range[str, 1, 100],
-    ) -> None:
-        server_id = get_server(interaction).id
-
-        async def load(number: int) -> Page:
-            page = await self._service.get_page(server_id, number, text=text)
-            return await _format_page(interaction, "Matching quotes", page)
-
-        await show_pages(interaction, load)
+        await PagesView(interaction, load).open()
 
     async def _show_saved(
         self, interaction: discord.Interaction[GurtBot], result: SaveResult
@@ -173,19 +172,11 @@ class QuoteAdmin(AdminCog, name="quote-admin", description="Manage this server's
         monthly: Limit | None = None,
     ) -> None:
         server_id = get_server(interaction).id
-        if daily is None and monthly is None:
-            message = _describe_limits(await self._service.get_limits(server_id))
-        else:
-            limits = await self._service.set_limits(server_id, daily=daily, monthly=monthly)
-            message = f"Limits changed. {_describe_limits(limits)}"
-        await interaction.response.send_message(message, ephemeral=True)
-
-    @app_commands.command(name="reset-limits", description="Put both limits back to the defaults")
-    async def reset_limits(self, interaction: discord.Interaction[GurtBot]) -> None:
-        limits = await self._service.reset_limits(get_server(interaction).id)
-        await interaction.response.send_message(
-            f"Limits reset. {_describe_limits(limits)}", ephemeral=True
-        )
+        note = ""
+        if daily is not None or monthly is not None:
+            await self._service.set_limits(server_id, daily=daily, monthly=monthly)
+            note = "Limits changed. "
+        await LimitsPanel(interaction, self._service, server_id, note).open()
 
     @app_commands.command(
         name="reset-usage", description="Give one person, or everyone, their full allowance again"
@@ -235,6 +226,34 @@ class UndoView(TemporaryView):
         await interaction.response.edit_message(
             content=f"Quote #{self._quote.number} was undone.", embed=None, view=None
         )
+
+
+class LimitsPanel(Panel):
+    def __init__(
+        self,
+        interaction: discord.Interaction[GurtBot],
+        service: QuoteService,
+        server_id: int,
+        note: str,
+    ) -> None:
+        super().__init__(interaction)
+        self._service = service
+        self._server_id = server_id
+        self._note = note
+
+    async def load(self) -> Content:
+        limits = await self._service.get_limits(self._server_id)
+        return Content(
+            text=self._note + _describe_limits(limits),
+            items=[] if limits == DEFAULT_LIMITS else [self.reset],
+        )
+
+    @discord.ui.button(label="Back to the defaults")
+    async def reset(self, interaction: discord.Interaction, _: discord.ui.Button[Self]) -> None:
+        await interaction.response.defer()
+        await self._service.reset_limits(self._server_id)
+        self._note = "Limits reset. "
+        await self.show(interaction)
 
 
 async def _format_page(

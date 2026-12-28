@@ -1,4 +1,5 @@
 import logging
+import math
 import random
 import re
 from collections import OrderedDict, defaultdict
@@ -367,18 +368,15 @@ class MemoryService:
     async def get_page(
         self, server_id: int, number: int, person_id: int | None = None
     ) -> MemoryPage:
-        """Return a page of memories about one person, or all of them, newest first."""
+        """Return a page of memories about one person, or all of them, newest first.
+
+        If there are none, it's an empty first page.
+        """
         async with self._sessions() as session:
             memories = await _load(MemoryRepo(session), server_id)
         if person_id is not None:
             memories = [memory for memory in memories if person_id in memory.people]
-        if not memories:
-            raise UserError(
-                "I don't remember anything yet."
-                if person_id is None
-                else "I don't remember anything about you."
-            )
-        count = (len(memories) + PAGE_SIZE - 1) // PAGE_SIZE
+        count = max(math.ceil(len(memories) / PAGE_SIZE), 1)
         number = min(number, count)
         start = (number - 1) * PAGE_SIZE
         return MemoryPage(memories[start : start + PAGE_SIZE], len(memories), number, count)

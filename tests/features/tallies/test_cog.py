@@ -52,8 +52,7 @@ def make_service(bump_result: object = BUMPED) -> MagicMock:
         bump=AsyncMock(return_value=bump_result),
         undo=AsyncMock(return_value=make_details(13)),
         get=AsyncMock(return_value=make_details()),
-        set_count=AsyncMock(return_value=make_details(2)),
-        rename=AsyncMock(return_value=make_details()),
+        edit=AsyncMock(return_value=make_details(2)),
         delete=AsyncMock(),
         track_post=AsyncMock(),
         forget_post=AsyncMock(),
@@ -292,22 +291,18 @@ def test_other_messages_show_what_was_counted_in_the_meantime() -> None:
     assert "15 times" in sent(edit_of(interaction))["embed"].description
 
 
-@pytest.mark.parametrize("name", ["set", "rename"])
-def test_admin_changes_update_every_message_showing_the_tally(name: str) -> None:
+def test_admin_changes_update_every_message_showing_the_tally() -> None:
     service = make_service()
+    service.get.return_value = make_details(2)
     interaction = make_interaction(admin=True)
     cog = TallyAdmin(service)
-    # Any: the decorated commands' callbacks take the cog as their first argument.
-    set_count: Any = cog.set_count.callback
-    rename: Any = cog.rename.callback
+    # Any: the decorated command's callback takes the cog as its first argument.
+    callback: Any = cog.edit.callback
 
-    if name == "set":
-        service.get.return_value = make_details(2)
-        asyncio.run(set_count(cog, interaction, "8", 2))
-        assert "2 times" in sent(edit_of(interaction))["embed"].description
-    else:
-        asyncio.run(rename(cog, interaction, "8", "new"))
+    asyncio.run(callback(cog, interaction, "8", "new", 2))
 
+    service.edit.assert_awaited_once_with(10, 8, name="new", count=2)
+    assert "2 times" in sent(edit_of(interaction))["embed"].description
     assert updated_posts(interaction) == [ORIGIN_ID, OTHER_ID]
 
 
@@ -340,9 +335,9 @@ def test_messages_that_cannot_be_updated_do_not_fail_the_command(
     interaction = make_interaction(admin=True)
     edit_of(interaction).side_effect = error(MagicMock(status=status), "Missing")
     cog = TallyAdmin(service)
-    callback: Any = cog.set_count.callback
+    callback: Any = cog.edit.callback
 
-    asyncio.run(callback(cog, interaction, "8", 2))
+    asyncio.run(callback(cog, interaction, "8", None, 2))
 
     assert service.forget_post.await_count == (2 if status == 404 else 0)
     assert ("Could not update a tally's message" in caplog.text) is (status == 403)

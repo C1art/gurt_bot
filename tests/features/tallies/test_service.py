@@ -255,14 +255,14 @@ def test_undo_restores_the_count_last_bump_and_cooldown(board: Board) -> None:
 def test_undo_never_goes_below_zero(board: Board) -> None:
     board.create()
     bumped = board.bump()
-    board.run(board.service.set_count(SERVER, 1, 0))
+    board.run(board.service.edit(SERVER, 1, count=0))
 
     assert board.run(board.service.undo(SERVER, 1, bumped.bump_id)).tally.count == 0
 
 
 def test_bumps_continue_from_a_corrected_count(board: Board) -> None:
     board.create()
-    board.run(board.service.set_count(SERVER, 1, 20))
+    board.run(board.service.edit(SERVER, 1, count=20))
 
     assert board.bump().details.tally.count == 21
 
@@ -272,8 +272,17 @@ def test_renaming_keeps_names_unique_but_allows_changing_case(board: Board) -> N
     board.create("sleeping")
 
     with pytest.raises(UserError, match="#2 already has"):
-        board.run(board.service.rename(SERVER, 1, "Sleeping"))
-    assert board.run(board.service.rename(SERVER, 1, "EATING")).tally.name == "EATING"
+        board.run(board.service.edit(SERVER, 1, name="Sleeping", count=5))
+    assert board.count() == 0
+    edited = board.run(board.service.edit(SERVER, 1, name="EATING", count=5)).tally
+    assert (edited.name, edited.count) == ("EATING", 5)
+
+
+def test_editing_needs_a_name_or_a_count(board: Board) -> None:
+    board.create()
+
+    with pytest.raises(UserError, match="a new name, a new count, or both"):
+        board.run(board.service.edit(SERVER, 1))
 
 
 def test_deleting_a_tally_with_bumps_removes_it(board: Board) -> None:
@@ -380,8 +389,8 @@ def test_other_servers_never_see_the_tally(board: Board) -> None:
         lambda: service.resolve(2, "eating"),
         lambda: service.get_page(2, 1),
         lambda: service.bump(server_id=2, number=1, person_id=SAM),
-        lambda: service.set_count(2, 1, 9),
-        lambda: service.rename(2, 1, "x"),
+        lambda: service.edit(2, 1, count=9),
+        lambda: service.edit(2, 1, name="x"),
         lambda: service.delete(2, 1),
     ]
 

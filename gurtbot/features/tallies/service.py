@@ -185,21 +185,23 @@ class TallyService:
             tally.count = max(tally.count - 1, 0)
             return TallyDetails(tally, await repo.find_last_bump(server_id, number))
 
-    async def rename(self, server_id: int, number: int, name: str) -> TallyDetails:
-        name = _clean_name(name)
+    async def edit(
+        self, server_id: int, number: int, *, name: str | None = None, count: int | None = None
+    ) -> TallyDetails:
+        """Change the name, the count, or both, or nothing if one of them is refused."""
+        if name is None and count is None:
+            raise UserError("Give the tally a new name, a new count, or both.")
         async with self._sessions.begin() as session:
             repo = TallyRepo(session)
-            await repo.lock_server(server_id)
+            if name is not None:
+                name = _clean_name(name)
+                await repo.lock_server(server_id)
             tally = await _lock_tally(repo, server_id, number)
-            await _check_name_is_free(repo, server_id, name, except_number=number)
-            tally.name = name
-            return TallyDetails(tally, await repo.find_last_bump(server_id, number))
-
-    async def set_count(self, server_id: int, number: int, count: int) -> TallyDetails:
-        async with self._sessions.begin() as session:
-            repo = TallyRepo(session)
-            tally = await _lock_tally(repo, server_id, number)
-            tally.count = count
+            if name is not None:
+                await _check_name_is_free(repo, server_id, name, except_number=number)
+                tally.name = name
+            if count is not None:
+                tally.count = count
             return TallyDetails(tally, await repo.find_last_bump(server_id, number))
 
     async def delete(self, server_id: int, number: int) -> None:

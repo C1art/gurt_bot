@@ -341,6 +341,17 @@ def test_quotes_can_be_filtered_by_person(book: Book) -> None:
     assert book.run(book.service.get_random(SERVER, KIM)).number == 2
 
 
+def test_search_and_person_can_be_combined(book: Book) -> None:
+    book.save("soup is a drink", person=ALEX)
+    book.save("soup is a meal", person=KIM)
+    book.save("tea is a drink", person=KIM)
+
+    page = book.run(book.service.get_page(SERVER, 1, person_id=KIM, text="soup"))
+    assert [quote.number for quote in page.quotes] == [2]
+    with pytest.raises(UserError, match="No quotes from that person contain"):
+        book.run(book.service.get_page(SERVER, 1, person_id=ALEX, text="tea"))
+
+
 def test_most_quoted_people_come_first(book: Book) -> None:
     for person in (ALEX, KIM, KIM):
         book.save(person=person)

@@ -45,6 +45,7 @@ MAX_REPLY_LENGTH = 300
 EMOJI_CHANCE = 0.25
 OUT_OF_REPLIES = "💤"
 MAX_UNDOS = 5
+DEFAULT_QUIET_HOURS = 3
 MAX_UNINVITED_PER_DAY = 25
 
 
@@ -307,11 +308,16 @@ class ChatService:
         async with self._sessions.begin() as session:
             (await ChatRepo(session).lock_channel(server_id, channel_id)).is_on = on
 
-    async def quiet(self, server_id: int, channel_id: int, person_id: int, hours: int) -> datetime:
-        """Return when the silence ends."""
+    async def quiet(
+        self, server_id: int, channel_id: int, person_id: int, hours: int | None = None
+    ) -> datetime:
+        """Return when the silence ends. Without hours, one that already started stays as it is."""
         async with self._sessions.begin() as session:
             channel = await ChatRepo(session).lock_channel(server_id, channel_id)
-            until = self._now() + timedelta(hours=hours)
+            now = self._now()
+            if hours is None and channel.quiet_until and channel.quiet_until > now:
+                return channel.quiet_until
+            until = now + timedelta(hours=hours or DEFAULT_QUIET_HOURS)
             # Nobody can shorten someone else's silence by asking for another one.
             if channel.quiet_until is None or channel.quiet_until < until:
                 channel.quiet_until = until
@@ -334,6 +340,10 @@ class ChatService:
         async with self._sessions.begin() as session:
             await ChatRepo(session).add_opt_out(server_id, person_id)
         await self._memory.forget_all(server_id, person_id)
+
+    async def is_opted_out(self, server_id: int, person_id: int) -> bool:
+        async with self._sessions() as session:
+            return person_id in await ChatRepo(session).list_opted_out(server_id)
 
     async def opt_in(self, server_id: int, person_id: int) -> None:
         async with self._sessions.begin() as session:
@@ -358,7 +368,9 @@ class ChatService:
             if server and not server.is_on:
                 raise UserError("Gurt's chatting is turned off on this server.")
             if person_id in await repo.list_opted_out(server_id):
-                raise UserError("You opted out, so I don't answer you. `/gurt opt-in` undoes this.")
+                raise UserError(
+                    "You opted out, so your messages aren't sent to the AI and I don't answer you."
+                )
             by_everyone = await repo.list_call_times(server_id, after=now - DAY)
             own = await repo.list_call_times(server_id, person_id, after=now - DAY, is_invited=True)
             cost = await repo.sum_costs(after=now - MONTH)
@@ -385,8 +397,7 @@ class ChatService:
         text = text.strip()
         if not text:
             raise UserError(
-                "The personality can't be empty. Use `/gurt-admin personality-reset` to go back "
-                "to the default."
+                "The personality can't be empty. The reset button brings back the default."
             )
         await self._add_personality(
             server_id, person_id, None if text == DEFAULT_PERSONALITY else text

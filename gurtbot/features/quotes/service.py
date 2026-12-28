@@ -244,7 +244,8 @@ def _no_such_quote(number: int) -> UserError:
 
 def _nothing_found(person_id: int | None, text: str | None) -> UserError:
     if text is not None:
-        return UserError("No quotes contain that text.")
+        whose = "" if person_id is None else " from that person"
+        return UserError(f"No quotes{whose} contain that text.")
     if person_id is not None:
         return UserError("That person hasn't been quoted yet.")
     return UserError(

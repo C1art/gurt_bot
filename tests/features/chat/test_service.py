@@ -183,8 +183,10 @@ def test_opting_out_hides_messages_until_opting_in(room: Room) -> None:
     assert not room.can_answer(person=ALEX)
     assert room.can_answer(person=SAM)
     assert room.can_answer(server=2, person=ALEX)
+    assert room.run(room.service.is_opted_out(SERVER, ALEX))
 
     room.run(room.service.opt_in(SERVER, ALEX))
+    assert not room.run(room.service.is_opted_out(SERVER, ALEX))
     room.say("hi", before=(ALEX, "secret"))
     assert "secret" in room.ai.asked[-1][1]
     assert room.can_answer(person=ALEX)
@@ -406,8 +408,8 @@ def test_nothing_is_remembered_from_a_serious_message(room: Room) -> None:
     room.ai.answer = Answer(cost=0, is_real=True, remember="sam hates soup")
     room.say()
 
-    with pytest.raises(UserError, match="don't remember anything"):
-        room.run(room.memory.get_page(SERVER, 1))
+    page = room.run(room.memory.get_page(SERVER, 1))
+    assert (page.memories, page.total, page.number, page.count) == ([], 0, 1, 1)
 
 
 def test_opting_out_makes_gurt_forget(room: Room) -> None:
@@ -416,8 +418,8 @@ def test_opting_out_makes_gurt_forget(room: Room) -> None:
     room.say("hi gurt")
 
     assert "soup" not in room.ai.asked[0][1]
-    with pytest.raises(UserError, match="don't remember anything"):
-        room.run(room.memory.get_page(SERVER, 1))
+    page = room.run(room.memory.get_page(SERVER, 1))
+    assert (page.memories, page.total, page.number, page.count) == ([], 0, 1, 1)
 
 
 def test_nothing_is_noted_about_a_chat_that_turned_serious(room: Room) -> None:
@@ -456,6 +458,15 @@ def test_quiet_ends_by_itself(room: Room) -> None:
     assert not room.can_answer()
     room.now = until
     assert room.can_answer()
+
+
+def test_asking_for_quiet_again_only_extends_it_with_a_time(room: Room) -> None:
+    until = room.run(room.service.quiet(SERVER, CHANNEL, SAM))
+    assert until == START + timedelta(hours=3)
+
+    room.now += timedelta(hours=1)
+    assert room.run(room.service.quiet(SERVER, CHANNEL, SAM)) == until
+    assert room.run(room.service.quiet(SERVER, CHANNEL, SAM, 3)) == until + timedelta(hours=1)
 
 
 def test_quiet_cannot_be_ended_or_shortened_by_others(room: Room) -> None:

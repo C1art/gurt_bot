@@ -9,9 +9,9 @@ import pytest
 
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.errors import UserError
-from gurtbot.features.quotes.cog import Quotes, UndoView, preview
+from gurtbot.features.quotes.cog import QuoteAdmin, Quotes, UndoView, preview
 from gurtbot.features.quotes.models import Quote
-from gurtbot.features.quotes.service import QuotePage, SaveResult
+from gurtbot.features.quotes.service import DEFAULT_LIMITS, Limits, QuotePage, SaveResult
 
 
 def make_quote(number: int = 42, *, person_id: int = 1) -> Quote:
@@ -71,8 +71,8 @@ def test_commands_are_registered_for_servers_and_admin_ones_are_hidden(
     names = {
         name: {o["name"] for o in payloads[name]["options"]} for name in ("quote", "quote-admin")
     }
-    assert names["quote"] == {"add", "random", "show", "list", "search", "top"}
-    assert names["quote-admin"] == {"limits", "reset-limits", "reset-usage", "delete"}
+    assert names["quote"] == {"add", "random", "show", "list", "top"}
+    assert names["quote-admin"] == {"limits", "reset-usage", "delete"}
     for name in ("quote", "quote-admin", "Save quote"):
         assert payloads[name]["contexts"] == [0]
     assert payloads["quote"]["default_member_permissions"] is None
@@ -162,6 +162,45 @@ def test_people_who_left_are_shown_by_username() -> None:
         "**#2** @old\\_friend: I have instincts.",
         "**#1** <@1>: I have instincts.",
     ]
+
+
+def test_list_can_be_searched_for_one_person() -> None:
+    page = QuotePage([make_quote()], total=1, number=1, count=1)
+    service = MagicMock(get_page=AsyncMock(return_value=page))
+    interaction = make_interaction(make_member(1))
+    cog = Quotes(MagicMock(), service)
+
+    # Any: the decorated command's callback takes the cog as its first argument.
+    callback: Any = cog.list_quotes.callback
+    asyncio.run(callback(cog, interaction, make_member(1), "instincts"))
+
+    service.get_page.assert_awaited_once_with(10, 1, person_id=1, text="instincts")
+    assert shown(interaction)["embed"].title == "Matching quotes (1)"
+
+
+def test_changed_limits_can_be_put_back_to_the_defaults() -> None:
+    service = MagicMock(
+        get_limits=AsyncMock(return_value=Limits(1, 2)),
+        set_limits=AsyncMock(),
+        reset_limits=AsyncMock(),
+    )
+    cog = QuoteAdmin(service)
+    interaction, press = make_interaction(admin=True), make_interaction(admin=True)
+    # Any: the decorated command's callback takes the cog as its first argument.
+    callback: Any = cog.limits.callback
+
+    async def change_and_reset() -> None:
+        await callback(cog, interaction, 1)
+        service.get_limits.return_value = DEFAULT_LIMITS
+        await shown(interaction)["view"].reset.callback(press)
+
+    asyncio.run(change_and_reset())
+
+    service.set_limits.assert_awaited_once_with(10, daily=1, monthly=None)
+    assert shown(interaction)["content"].startswith("Limits changed. Quotes each person can save")
+    service.reset_limits.assert_awaited_once_with(10)
+    assert shown(press)["content"].startswith("Limits reset. ")
+    assert shown(press)["view"] is None
 
 
 @pytest.mark.parametrize(

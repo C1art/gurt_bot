@@ -12,7 +12,7 @@ from discord.ext import commands
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.cogs import AdminCog
 from gurtbot.core.errors import handle_interaction_error
-from gurtbot.core.views import DeleteView, Page, TemporaryView, make_list_page, show_pages
+from gurtbot.core.views import DeleteView, Page, PagesView, TemporaryView, make_list_page
 from gurtbot.features.tallies.models import TallyPost
 from gurtbot.features.tallies.service import (
     MAX_NAME_LENGTH,
@@ -132,38 +132,28 @@ class Tallies(commands.GroupCog, name="tally", description="Count how often thin
             title = f"{'Matching tallies' if search else 'Tallies'} ({page.total})"
             return make_list_page(title, lines, page.number, page.count)
 
-        await show_pages(interaction, load)
+        await PagesView(interaction, load).open()
 
 
 class TallyAdmin(AdminCog, name="tally-admin", description="Manage this server's tallies"):
     def __init__(self, service: TallyService) -> None:
         self._service = service
 
-    @app_commands.command(description="Rename a tally")
-    @app_commands.describe(tally="Its name or number", name="The new name")
+    @app_commands.command(description="Change a tally's name, its count, or both")
+    @app_commands.describe(tally="Its name or number", name="The new name", count="The right count")
     @app_commands.autocomplete(tally=suggest_tallies)
-    async def rename(
-        self, interaction: discord.Interaction[GurtBot], tally: str, name: TallyName
+    async def edit(
+        self,
+        interaction: discord.Interaction[GurtBot],
+        tally: str,
+        name: TallyName | None = None,
+        count: Count | None = None,
     ) -> None:
         server_id = _server_id(interaction)
         number = await self._service.resolve(server_id, tally)
-        details = await self._service.rename(server_id, number, name)
+        details = await self._service.edit(server_id, number, name=name, count=count)
         await interaction.response.send_message(
-            "Tally renamed.", embed=tally_embed(details), ephemeral=True
-        )
-        await _update_posts(interaction.client, self._service, details)
-
-    @app_commands.command(name="set", description="Correct a tally's count")
-    @app_commands.describe(tally="Its name or number", count="The right count")
-    @app_commands.autocomplete(tally=suggest_tallies)
-    async def set_count(
-        self, interaction: discord.Interaction[GurtBot], tally: str, count: Count
-    ) -> None:
-        server_id = _server_id(interaction)
-        number = await self._service.resolve(server_id, tally)
-        details = await self._service.set_count(server_id, number, count)
-        await interaction.response.send_message(
-            "Count corrected.", embed=tally_embed(details), ephemeral=True
+            "Tally changed.", embed=tally_embed(details), ephemeral=True
         )
         await _update_posts(interaction.client, self._service, details)
 

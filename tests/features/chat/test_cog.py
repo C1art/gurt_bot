@@ -2,20 +2,33 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 
 from gurtbot.core.bot import GurtBot
+from gurtbot.core.errors import UserError
 from gurtbot.features.chat import cog as cog_module
-from gurtbot.features.chat.admin_cog import GurtAdmin, PersonalityForm, ResetView
-from gurtbot.features.chat.cog import Gurt, describe_channels, read_text, show_memories
+from gurtbot.features.chat.cog import (
+    Gurt,
+    MemoryPanel,
+    MePanel,
+    WakeView,
+    describe_channels,
+    read_text,
+)
 from gurtbot.features.chat.memory import PAGE_SIZE, MemoryPage
 from gurtbot.features.chat.recall import Memory
-from gurtbot.features.chat.schedule import Window
 from gurtbot.features.chat.scoring import Cue
-from gurtbot.features.chat.service import NOTHING, ChannelState, Reply, Status, Usage
+from gurtbot.features.chat.service import (
+    NOTHING,
+    ChannelState,
+    ChatService,
+    Reply,
+    Usage,
+)
+from tests.features.chat.interactions import labels, make_interaction, make_page, shown
 
 ME = MagicMock(id=99, display_name="GurtBot Dev")
 
@@ -85,17 +98,6 @@ def make_cog(
     return Gurt(MagicMock(user=ME), service, joining, service.memory, AsyncMock()), service
 
 
-def make_interaction() -> MagicMock:
-    interaction = MagicMock()
-    interaction.guild.id = 10
-    interaction.user.id = 2
-    interaction.permissions = discord.Permissions(administrator=True)
-    interaction.response.send_message = AsyncMock()
-    interaction.response.edit_message = AsyncMock()
-    interaction.response.send_modal = AsyncMock()
-    return interaction
-
-
 def test_commands_are_registered_and_admin_ones_are_hidden(
     load_bot: Callable[[], GurtBot],
 ) -> None:
@@ -107,13 +109,15 @@ def test_commands_are_registered_and_admin_ones_are_hidden(
 
     assert {option["name"] for option in payloads["gurt"]["options"]} == {
         "quiet",
-        "wake",
         "channels",
-        "usage",
+        "me",
+    }
+    assert {option["name"] for option in payloads["gurt-admin"]["options"]} == {
+        "status",
+        "reset-usage",
+        "toggle-channel",
+        "personality",
         "memories",
-        "forget",
-        "opt-out",
-        "opt-in",
     }
     assert payloads["gurt-admin"]["default_member_permissions"] == 8
 
@@ -391,35 +395,6 @@ def test_channel_overview_hides_what_the_person_cannot_see() -> None:
 
 
 @pytest.mark.parametrize(
-    ("is_online", "is_staying", "expected"),
-    [
-        (True, False, "Gurt is online right now."),
-        (False, False, "Gurt is offline right now."),
-        (True, True, "Gurt is still online because of a chat, until <t:1768071600:t> if"),
-    ],
-)
-def test_status_shows_whether_gurt_is_online(
-    is_online: bool, is_staying: bool, expected: str
-) -> None:
-    now = datetime(2026, 1, 10, 19, tzinfo=UTC)
-    service = MagicMock(get_status=AsyncMock(return_value=Status(True, 3, 0.01)))
-    joining = MagicMock(
-        is_online=AsyncMock(return_value=is_online),
-        get_leave_time=AsyncMock(return_value=now if is_staying else None),
-        get_windows=AsyncMock(return_value=[Window(now, now + timedelta(hours=1))]),
-    )
-    interaction = make_interaction()
-
-    # Any: the decorator hides that the callback takes the cog first.
-    callback: Any = GurtAdmin.status.callback
-    asyncio.run(callback(GurtAdmin(service, joining, MagicMock()), interaction))
-
-    text = interaction.response.send_message.await_args.args[0]
-    assert expected in text
-    assert "<t:1768071600:t>–<t:1768075200:t>" in text
-
-
-@pytest.mark.parametrize(
     ("ready", "is_server_out", "is_budget_used_up", "expected"),
     [
         (3, False, False, "You can get **3** right now."),
@@ -440,51 +415,91 @@ def test_usage_is_shown_privately(
         server_next_at=now + timedelta(hours=2) if is_server_out else None,
         is_budget_used_up=is_budget_used_up,
     )
-    service = MagicMock(get_usage=AsyncMock(return_value=usage))
+    service = MagicMock(
+        get_usage=AsyncMock(return_value=usage), is_opted_out=AsyncMock(return_value=False)
+    )
+    memory = MagicMock(get_page=AsyncMock(return_value=make_page()))
     interaction = make_interaction()
     # Any: the decorator hides that the callback takes the cog first.
-    callback: Any = Gurt.usage.callback
+    callback: Any = Gurt.me.callback
+
+    asyncio.run(callback(Gurt(MagicMock(), service, MagicMock(), memory, AsyncMock()), interaction))
+
+    service.get_usage.assert_awaited_once_with(10, 2)
+    interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    text = shown(interaction)["content"]
+    assert text.startswith("You've used **5 of 20** replies today.")
+    assert expected in text
+    assert labels(interaction) == ["Delete one of these", "Delete all", "Opt out"]
+
+
+def test_people_can_opt_out_after_confirming_and_opt_in_again() -> None:
+    service = MagicMock(
+        get_usage=AsyncMock(side_effect=UserError("You opted out.")),
+        is_opted_out=AsyncMock(return_value=False),
+        opt_out=AsyncMock(),
+        opt_in=AsyncMock(),
+    )
+    memory = MagicMock(get_page=AsyncMock(return_value=MemoryPage([], 0, 1, 1)))
+    first, ask, confirm, back = (make_interaction() for _ in range(4))
+
+    async def press() -> None:
+        panel = MePanel(first, service, memory)
+        await panel.open()
+        assert labels(first) == ["Opt out"]
+        await panel.opt_out.callback(ask)
+        service.opt_out.assert_not_awaited()
+
+        service.is_opted_out.return_value = True
+        await ask.response.send_message.await_args.kwargs["view"].confirm.callback(confirm)
+        service.opt_out.assert_awaited_once_with(10, 2)
+        assert labels(first) == ["Opt in"]
+        assert shown(first)["content"] == "You opted out."
+
+        service.is_opted_out.return_value = False
+        await panel.opt_in.callback(back)
+
+    asyncio.run(press())
+
+    service.opt_in.assert_awaited_once_with(10, 2)
+    assert labels(back) == ["Opt out"]
+
+
+def test_wake_button_from_before_a_restart_still_works() -> None:
+    async def press_old_button() -> tuple[AsyncMock, MagicMock]:
+        bot = GurtBot()
+        await bot.load_features()
+        press = make_interaction()
+        press.client = bot
+        press.channel_id = 5
+        press.user.mention = "<@2>"
+        press.data = {"custom_id": "gurt:wake", "component_type": 2}
+        with patch.object(ChatService, "wake", AsyncMock()) as wake:
+            # Private, but it's the entry point discord.py uses for every button press.
+            bot._connection._view_store.dispatch_view(2, "gurt:wake", press)  # pyright: ignore[reportPrivateUsage]
+            await asyncio.sleep(0.05)
+        return wake, press
+
+    wake, press = asyncio.run(press_old_button())
+
+    wake.assert_awaited_once_with(10, 5, 2, is_admin=True)
+    press.response.edit_message.assert_awaited_once_with(view=None)
+    assert press.followup.send.await_args.args == ("I'm back. <@2> woke me up.",)
+
+
+def test_quiet_can_be_ended_with_a_button() -> None:
+    service = MagicMock(quiet=AsyncMock(return_value=datetime(2026, 1, 10, 19, tzinfo=UTC)))
+    interaction = make_interaction()
+    interaction.channel_id = 5
+    # Any: the decorator hides that the callback takes the cog first.
+    callback: Any = Gurt.quiet.callback
 
     asyncio.run(
         callback(Gurt(MagicMock(), service, MagicMock(), MagicMock(), AsyncMock()), interaction)
     )
 
-    service.get_usage.assert_awaited_once_with(10, 2)
-    sent = interaction.response.send_message.await_args
-    assert sent.args[0].startswith("You've used **5 of 20** replies today.")
-    assert expected in sent.args[0]
-    assert sent.kwargs == {"ephemeral": True}
-
-
-def test_personality_form_shows_the_current_text_and_saves() -> None:
-    service = MagicMock(set_personality=AsyncMock())
-    interaction = make_interaction()
-
-    async def submit() -> str | None:
-        form = PersonalityForm(service, "Be a pirate.")
-        await form.on_submit(interaction)
-        return form.text.default
-
-    assert asyncio.run(submit()) == "Be a pirate."
-    service.set_personality.assert_awaited_once()
-
-
-def test_personality_is_only_reset_after_confirming() -> None:
-    service = MagicMock(reset_personality=AsyncMock())
-    memory = MagicMock(forget_all=AsyncMock())
-
-    async def press(button: str) -> None:
-        view = ResetView(make_interaction(), service, memory, 10)
-        await getattr(view, button).callback(make_interaction())
-
-    asyncio.run(press("cancel"))
-    service.reset_personality.assert_not_awaited()
-    asyncio.run(press("confirm"))
-    service.reset_personality.assert_awaited_once_with(10, 2)
-    memory.forget_all.assert_not_awaited()
-    asyncio.run(press("confirm_and_forget"))
-    assert service.reset_personality.await_count == 2
-    memory.forget_all.assert_awaited_once_with(10)
+    service.quiet.assert_awaited_once_with(10, 5, 2, None)
+    assert isinstance(interaction.response.send_message.await_args.kwargs["view"], WakeView)
 
 
 def test_reply_with_text_is_watched_and_its_chat_noted_later() -> None:
@@ -508,64 +523,55 @@ def test_reacting_is_not_worth_remembering() -> None:
     service.memory.note_visit.assert_not_awaited()
 
 
-def make_page() -> MemoryPage:
-    now = datetime(2026, 1, 10, 19, tzinfo=UTC)
-    note = Memory(3, "<@2> puts *milk* in soup", None, now, now, {2: "sam"})
-    laugh = Memory(4, "is soup a drink", "no", now, now, {2: "sam"})
-    return MemoryPage([laugh, note], 2, 1, 1)
-
-
-@pytest.mark.parametrize("is_admin", [True, False])
-def test_people_see_their_own_memories_and_admins_see_all(is_admin: bool) -> None:
-    memory = MagicMock(get_page=AsyncMock(return_value=make_page()))
-    interaction = make_interaction()
-    interaction.response.defer = AsyncMock()
-    interaction.edit_original_response = AsyncMock()
-    # Any: the decorator hides that the callbacks take the cog first.
-    callback: Any = GurtAdmin.memories.callback if is_admin else Gurt.memories.callback
-    cog = (
-        GurtAdmin(MagicMock(), MagicMock(), memory)
-        if is_admin
-        else Gurt(MagicMock(), MagicMock(), MagicMock(), memory, AsyncMock())
+@pytest.mark.parametrize("person_id", [None, 2])
+def test_memories_can_be_deleted_one_by_one_or_all_at_once(person_id: int | None) -> None:
+    memory = MagicMock(
+        get_page=AsyncMock(return_value=make_page()), forget=AsyncMock(), forget_all=AsyncMock()
     )
+    interaction, pick, ask, confirm = (make_interaction() for _ in range(4))
 
-    asyncio.run(callback(cog, interaction))
+    async def press() -> None:
+        panel = MemoryPanel(interaction, memory, person_id)
+        await panel.open()
+        assert labels(interaction) == ["Delete one of these", "Delete all"]
+        assert [(option.label, option.value) for option in panel.delete_one.options] == [
+            ("#4 is soup a drink", "4"),
+            ("#3 sam puts *milk* in soup", "3"),
+        ]
+        # Private, but it's how discord.py records what someone picked.
+        panel.delete_one._values = ["3"]  # pyright: ignore[reportPrivateUsage]
+        await panel.delete_one.callback(pick)
+        memory.forget.assert_awaited_once_with(10, 3, person_id)
 
-    memory.get_page.assert_awaited_once_with(10, 1, None if is_admin else 2)
-    interaction.response.defer.assert_awaited_once_with(ephemeral=True)
-    embed = interaction.edit_original_response.await_args.kwargs["embed"]
-    assert embed.description == (
+        await panel.delete_all.callback(ask)
+        memory.forget_all.assert_not_awaited()
+        memory.get_page.return_value = MemoryPage([], 0, 1, 1)
+        await ask.response.send_message.await_args.kwargs["view"].confirm.callback(confirm)
+
+    asyncio.run(press())
+
+    memory.get_page.assert_awaited_with(10, 1, person_id)
+    assert shown(interaction)["embed"].description == (
         "**#4** 😂 “is soup a drink” → “no”\n**#3** <@2> puts \\*milk\\* in soup"
     )
+    memory.forget_all.assert_awaited_once_with(10, person_id)
+    # The panel now shows that nothing is left, without anything to press.
+    assert shown(pick)["embed"].description == "Nothing yet."
+    assert shown(pick)["view"] is None
 
 
-def test_page_of_the_longest_memories_fits_in_an_embed() -> None:
+def test_page_of_the_longest_memories_fits_in_a_message() -> None:
     now = datetime(2026, 1, 10, 19, tzinfo=UTC)
-    memories = [Memory(2**40, "*" * 150, "* " * 200, now, now, {}) for _ in range(PAGE_SIZE)]
-    memory = MagicMock(get_page=AsyncMock(return_value=MemoryPage(memories, 10, 1, 1)))
+    memories = [Memory(2**40 + n, "*" * 150, "* " * 200, now, now, {}) for n in range(PAGE_SIZE)]
+    memory = MagicMock(get_page=AsyncMock(return_value=MemoryPage(memories, 16, 1, 2)))
     interaction = make_interaction()
-    interaction.response.defer = AsyncMock()
-    interaction.edit_original_response = AsyncMock()
 
-    asyncio.run(show_memories(interaction, memory))
+    async def show() -> None:
+        panel = MemoryPanel(interaction, memory)
+        await panel.open()
+        assert labels(interaction) == ["Delete one of these", "Previous", "Next", "Delete all"]
+        assert all(1 <= len(option.label) <= 100 for option in panel.delete_one.options)
 
-    embed = interaction.edit_original_response.await_args.kwargs["embed"]
-    assert len(embed.description) <= 4096
+    asyncio.run(show())
 
-
-@pytest.mark.parametrize("number", [7, None])
-def test_forgetting_everything_asks_first(number: int | None) -> None:
-    memory = MagicMock(forget=AsyncMock(), forget_all=AsyncMock())
-    cog = Gurt(MagicMock(), MagicMock(), MagicMock(), memory, AsyncMock())
-    interaction = make_interaction()
-    # Any: the decorator hides that the callback takes the cog first.
-    callback: Any = Gurt.forget.callback
-
-    asyncio.run(callback(cog, interaction, number))
-
-    memory.forget_all.assert_not_awaited()
-    if number:
-        memory.forget.assert_awaited_once_with(10, 7, 2)
-    else:
-        memory.forget.assert_not_awaited()
-        assert "view" in interaction.response.send_message.await_args.kwargs
+    assert len(shown(interaction)["embed"].description) <= 4096

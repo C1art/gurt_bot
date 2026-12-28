@@ -3,15 +3,18 @@ import logging
 import re
 import textwrap
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import timedelta
+from typing import Any, Self
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
-from gurtbot.core.cogs import get_server
-from gurtbot.core.views import DeleteView, Page, make_list_page, show_pages
+from gurtbot.core.cogs import HELP_TITLE, get_server
+from gurtbot.core.errors import UserError, handle_interaction_error
+from gurtbot.core.views import ConfirmView, Content, DeleteView, Page, PagesView, make_list_page
 from gurtbot.features.chat.joining import JoinService
 from gurtbot.features.chat.memory import MemoryService
 from gurtbot.features.chat.pacing import PERSON_PACE
@@ -32,15 +35,17 @@ NEEDED_PERMISSIONS = discord.Permissions(
     view_channel=True, send_messages=True, read_message_history=True
 )
 
-# The upper bound is the largest number Discord accepts.
-MemoryNumber = app_commands.Range[int, 1, 2**53 - 1]
-
 type TalkChannel = (
     discord.TextChannel | discord.VoiceChannel | discord.StageChannel | discord.ForumChannel
 )
 
 
-class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks with you"):
+class Gurt(
+    commands.GroupCog,
+    name="gurt",
+    description="Control how Gurt talks with you",
+    group_extras={HELP_TITLE: "Gurt"},
+):
     def __init__(
         self,
         bot: GurtBot,
@@ -60,6 +65,7 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
 
     async def cog_load(self) -> None:
         self._bot.reply_checks.append(self.allows_automatic_reply)
+        self._bot.add_view(WakeView(self._service))
 
     async def cog_unload(self) -> None:
         self._bot.reply_checks.remove(self.allows_automatic_reply)
@@ -179,28 +185,20 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
                 server_id, settings_channel_id(message.channel), message.channel.id
             )
 
-    @app_commands.command(description="Make Gurt stay quiet in this channel for a while")
+    @app_commands.command(description="Make Gurt stay quiet in this channel, or wake it up")
     @app_commands.describe(hours="How long, 3 hours if left empty")
     async def quiet(
-        self, interaction: discord.Interaction[GurtBot], hours: app_commands.Range[int, 1, 24] = 3
+        self,
+        interaction: discord.Interaction[GurtBot],
+        hours: app_commands.Range[int, 1, 24] | None = None,
     ) -> None:
         until = await self._service.quiet(
             get_server(interaction).id, _current_channel_id(interaction), interaction.user.id, hours
         )
         await interaction.response.send_message(
-            f"I'll stay quiet in this channel until {discord.utils.format_dt(until, 't')}. "
-            "`/gurt wake` ends it early."
+            f"I'll stay quiet in this channel until {discord.utils.format_dt(until, 't')}.",
+            view=WakeView(self._service),
         )
-
-    @app_commands.command(description="End the quiet time in this channel")
-    async def wake(self, interaction: discord.Interaction[GurtBot]) -> None:
-        await self._service.wake(
-            get_server(interaction).id,
-            _current_channel_id(interaction),
-            interaction.user.id,
-            is_admin=interaction.permissions.administrator,
-        )
-        await interaction.response.send_message("I'm back.")
 
     @app_commands.command(description="Show where Gurt can and can't talk")
     async def channels(self, interaction: discord.Interaction[GurtBot]) -> None:
@@ -211,49 +209,148 @@ class Gurt(commands.GroupCog, name="gurt", description="Control how Gurt talks w
             embed.set_footer(text="An admin turned Gurt's chatting off on this whole server.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @app_commands.command(description="Show how many of Gurt's replies you have left today")
-    async def usage(self, interaction: discord.Interaction[GurtBot]) -> None:
-        usage = await self._service.get_usage(get_server(interaction).id, interaction.user.id)
-        await interaction.response.send_message(_describe_usage(usage), ephemeral=True)
+    @app_commands.command(
+        description="See your replies left and what Gurt remembers about you, or opt out"
+    )
+    async def me(self, interaction: discord.Interaction[GurtBot]) -> None:
+        await MePanel(interaction, self._service, self._memory).open()
 
-    @app_commands.command(description="Show what Gurt remembers about you")
-    async def memories(self, interaction: discord.Interaction[GurtBot]) -> None:
-        await show_memories(interaction, self._memory, interaction.user.id)
 
-    @app_commands.command(description="Make Gurt forget something about you, or everything")
-    @app_commands.describe(number="Its number in /gurt memories; leave empty for everything")
-    async def forget(
-        self, interaction: discord.Interaction[GurtBot], number: MemoryNumber | None = None
+class WakeView(discord.ui.View):
+    """Ends the quiet time. Its fixed ID makes it work for hours, even after a restart."""
+
+    def __init__(self, service: ChatService) -> None:
+        super().__init__(timeout=None)
+        self._service = service
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[Self],
+        /,
     ) -> None:
-        server_id, person_id = get_server(interaction).id, interaction.user.id
-        if number is not None:
-            await self._memory.forget(server_id, number, person_id)
-            await interaction.response.send_message(f"I forgot #{number}.", ephemeral=True)
-            return
+        await handle_interaction_error(interaction, error)
+
+    @discord.ui.button(label="Wake up", custom_id="gurt:wake")
+    async def wake(self, interaction: discord.Interaction, _: discord.ui.Button[Self]) -> None:
+        await self._service.wake(
+            get_server(interaction).id,
+            _current_channel_id(interaction),
+            interaction.user.id,
+            is_admin=interaction.permissions.administrator,
+        )
+        await interaction.response.edit_message(view=None)
+        await interaction.followup.send(
+            f"I'm back. {interaction.user.mention} woke me up.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+class MemoryPanel(PagesView):
+    """Lists what Gurt remembers about one person, or about everyone, and can delete it."""
+
+    def __init__(
+        self,
+        interaction: discord.Interaction[GurtBot],
+        memory: MemoryService,
+        person_id: int | None = None,
+    ) -> None:
+        super().__init__(interaction, self._load_memories)
+        self._memory = memory
+        self._server_id = get_server(interaction).id
+        self._person_id = person_id
+
+    async def _load_memories(self, number: int) -> Page:
+        page = await self._memory.get_page(self._server_id, number, self._person_id)
+        self.delete_one.options = [
+            discord.SelectOption(
+                # Menus can't show mentions, and Discord allows at most 100 characters.
+                label=textwrap.shorten(f"#{found.id} {found.describe({})}", 100, placeholder="…"),
+                value=str(found.id),
+            )
+            for found in page.memories
+        ]
+        whose = "" if self._person_id is None else " about you"
+        lines = [_describe_memory(found) for found in page.memories] or ["Nothing yet."]
+        title = f"What Gurt remembers{whose} ({page.total})"
+        return make_list_page(title, lines, page.number, page.count)
+
+    async def load(self) -> Content:
+        content = await super().load()
+        if not self.delete_one.options:
+            return content
+        return replace(content, items=[self.delete_one, *content.items, self.delete_all])
+
+    @discord.ui.select(placeholder="Delete one of these")
+    async def delete_one(
+        self, interaction: discord.Interaction, select: discord.ui.Select[Self]
+    ) -> None:
+        await interaction.response.defer()
+        await self._memory.forget(self._server_id, int(select.values[0]), self._person_id)
+        await self.show(interaction)
+
+    @discord.ui.button(label="Delete all", style=discord.ButtonStyle.danger)
+    async def delete_all(
+        self, interaction: discord.Interaction, _: discord.ui.Button[Self]
+    ) -> None:
+        where = "on this server" if self._person_id is None else "about you"
+
+        async def delete() -> None:
+            await self._memory.forget_all(self._server_id, self._person_id)
+            await self.refresh()
+
         await interaction.response.send_message(
-            "Permanently delete everything I remember about you?",
-            view=DeleteView(
+            f"Permanently delete everything I remember {where}?",
+            view=DeleteView(interaction, f"Everything I remembered {where}", delete),
+            ephemeral=True,
+        )
+
+
+class MePanel(MemoryPanel):
+    def __init__(
+        self, interaction: discord.Interaction[GurtBot], service: ChatService, memory: MemoryService
+    ) -> None:
+        self._user_id = interaction.user.id
+        super().__init__(interaction, memory, self._user_id)
+        self._service = service
+
+    async def load(self) -> Content:
+        content = await super().load()
+        try:
+            text = _describe_usage(await self._service.get_usage(self._server_id, self._user_id))
+        except UserError as error:
+            # Says why this person gets no replies. The rest still works then.
+            text = str(error)
+        is_out = await self._service.is_opted_out(self._server_id, self._user_id)
+        choice = self.opt_in if is_out else self.opt_out
+        return replace(content, text=text, items=[*content.items, choice])
+
+    @discord.ui.button(label="Opt out")
+    async def opt_out(self, interaction: discord.Interaction, _: discord.ui.Button[Self]) -> None:
+        async def opt_out() -> None:
+            await self._service.opt_out(self._server_id, self._user_id)
+            await self.refresh()
+
+        await interaction.response.send_message(
+            "Opt out? Your messages won't be sent to the AI anymore, and I won't answer you. "
+            "Everything I remember about you is permanently deleted. Commands still work, and you "
+            "can opt in again.",
+            view=ConfirmView(
                 interaction,
-                "Everything I remembered about you",
-                lambda: self._memory.forget_all(server_id, person_id),
+                "Opt out",
+                opt_out,
+                done="You opted out. `/gurt me` lets you opt in again.",
+                cancelled="Nothing was changed.",
             ),
             ephemeral=True,
         )
 
-    @app_commands.command(name="opt-out", description="Keep your messages away from Gurt's AI")
-    async def opt_out(self, interaction: discord.Interaction[GurtBot]) -> None:
-        await self._service.opt_out(get_server(interaction).id, interaction.user.id)
-        await interaction.response.send_message(
-            "Your messages won't be sent to the AI anymore, and I won't answer you. I also forgot "
-            "everything I remembered about you. Commands still work, and `/gurt opt-in` lets me "
-            "talk with you again.",
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="opt-in", description="Let Gurt talk with you again")
-    async def opt_in(self, interaction: discord.Interaction[GurtBot]) -> None:
-        await self._service.opt_in(get_server(interaction).id, interaction.user.id)
-        await interaction.response.send_message("I can talk with you again.", ephemeral=True)
+    @discord.ui.button(label="Opt in", style=discord.ButtonStyle.success)
+    async def opt_in(self, interaction: discord.Interaction, _: discord.ui.Button[Self]) -> None:
+        await interaction.response.defer()
+        await self._service.opt_in(self._server_id, self._user_id)
+        await self.show(interaction)
 
 
 def _describe_usage(usage: Usage) -> str:
@@ -277,21 +374,6 @@ def _describe_usage(usage: Usage) -> str:
         "because someone said its name."
     )
     return "\n".join(lines)
-
-
-async def show_memories(
-    interaction: discord.Interaction[GurtBot], memory: MemoryService, person_id: int | None = None
-) -> None:
-    """Privately show what Gurt remembers about one person, or about everyone."""
-    server_id = get_server(interaction).id
-
-    async def load(number: int) -> Page:
-        page = await memory.get_page(server_id, number, person_id)
-        lines = [_describe_memory(found) for found in page.memories]
-        title = f"What Gurt remembers ({page.total})"
-        return make_list_page(title, lines, page.number, page.count)
-
-    await show_pages(interaction, load)
 
 
 def _describe_memory(memory: Memory) -> str:
@@ -408,7 +490,8 @@ def settings_channel_id(channel: discord.abc.Snowflake) -> int:
     return channel.parent_id if isinstance(channel, discord.Thread) else channel.id
 
 
-def _current_channel_id(interaction: discord.Interaction[GurtBot]) -> int:
+# Any: works for interactions from every client type.
+def _current_channel_id(interaction: discord.Interaction[Any]) -> int:
     channel = interaction.channel
     if isinstance(channel, discord.Thread):
         return channel.parent_id

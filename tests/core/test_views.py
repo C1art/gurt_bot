@@ -6,7 +6,7 @@ import discord
 import pytest
 
 from gurtbot.core.errors import UserError
-from gurtbot.core.views import DeleteView, Page, PagesView, TemporaryView, show_pages
+from gurtbot.core.views import DeleteView, Page, PagesView, TemporaryView
 
 
 def test_button_errors_are_shown_privately() -> None:
@@ -52,7 +52,8 @@ async def load_one_of_three(number: int) -> Page:
 
 def test_turning_pages_loads_them_and_disables_buttons_at_the_ends() -> None:
     async def turn() -> None:
-        view = PagesView(make_interaction(), load_one_of_three, await load_one_of_three(1))
+        view = PagesView(make_interaction(), load_one_of_three)
+        await view.open()
         assert (view.previous.disabled, view.next.disabled) == (True, False)
 
         for button, title, disabled in (
@@ -76,10 +77,31 @@ def test_pages_are_private_and_only_have_buttons_if_there_are_several(count: int
         return Page(discord.Embed(), number, count)
 
     interaction = make_interaction()
-    asyncio.run(show_pages(interaction, load))
+
+    async def open_pages() -> None:
+        await PagesView(interaction, load).open()
+
+    asyncio.run(open_pages())
 
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
-    assert ("view" in interaction.edit_original_response.await_args.kwargs) is (count > 1)
+    view = interaction.edit_original_response.await_args.kwargs["view"]
+    assert (view is not None) is (count > 1)
+
+
+@pytest.mark.parametrize("dismissed", [False, True])
+def test_refreshing_shows_the_same_page_and_survives_a_dismissed_message(dismissed: bool) -> None:
+    async def refresh() -> MagicMock:
+        view = PagesView(make_interaction(), load_one_of_three)
+        press = make_interaction()
+        await view.turn_to(press, 2)
+        if dismissed:
+            gone = discord.NotFound(MagicMock(status=404), "Unknown Message")
+            press.edit_original_response.side_effect = gone
+        await view.refresh()
+        return press
+
+    edits = asyncio.run(refresh()).edit_original_response.await_args_list
+    assert [edit.kwargs["embed"].title for edit in edits] == ["Page 2", "Page 2"]
 
 
 @pytest.mark.parametrize(("choice", "deletions"), [("Delete", 1), ("Cancel", 0)])

@@ -1,5 +1,5 @@
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import batched
 from typing import Any, Self
 
@@ -8,8 +8,9 @@ from discord import app_commands
 from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
+from gurtbot.core.cogs import HELP_TITLE
 from gurtbot.core.discovery import FEATURES_PACKAGE
-from gurtbot.core.views import LoadPage, Page, PagesView
+from gurtbot.core.views import Content, LoadPage, Page, PagesView
 
 GENERAL = "General"
 # Few enough to fit on a screen without scrolling.
@@ -34,32 +35,30 @@ class Help(commands.Cog):
         async def load(number: int) -> Page:
             return build_page(bot, sections, number)
 
-        await interaction.response.defer(ephemeral=True)
-        titles = [section.title for section in sections]
-        await HelpView(interaction, load, await load(1), titles).display(interaction)
+        await HelpView(interaction, load, [section.title for section in sections]).open()
 
 
 class HelpView(PagesView):
     def __init__(
         self,
         interaction: discord.Interaction[GurtBot],
-        load: LoadPage,
-        page: Page,
+        load_page: LoadPage,
         titles: Sequence[str],
     ) -> None:
+        super().__init__(interaction, load_page)
         self._titles = titles
-        super().__init__(interaction, load, page)
 
-    def _set_page(self, page: Page) -> None:
-        super()._set_page(page)
+    async def load(self) -> Content:
+        content = await super().load()
         self.jump.options = [
-            discord.SelectOption(label=title, value=str(number), default=number == page.number)
+            discord.SelectOption(label=title, value=str(number), default=number == self.number)
             for number, title in enumerate(self._titles, start=1)
         ]
+        return replace(content, items=[*content.items, self.jump])
 
     @discord.ui.select()
     async def jump(self, interaction: discord.Interaction, select: discord.ui.Select[Self]) -> None:
-        await self._turn_to(interaction, int(select.values[0]))
+        await self.turn_to(interaction, int(select.values[0]))
 
 
 def build_sections(bot: GurtBot, permissions: discord.Permissions) -> list[Section]:
@@ -105,6 +104,8 @@ def build_page(bot: GurtBot, sections: Sequence[Section], number: int) -> Page:
 
 
 def _feature_title(command: AnyCommand | app_commands.ContextMenu) -> str:
+    if title := command.extras.get(HELP_TITLE):
+        return title
     feature = (command.module or "").removeprefix(f"{FEATURES_PACKAGE}.").split(".")[0]
     return feature.replace("_", " ").capitalize()
 

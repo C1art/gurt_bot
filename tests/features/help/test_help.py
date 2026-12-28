@@ -37,6 +37,7 @@ def test_each_feature_has_a_page_followed_by_its_admin_page(bot: GurtBot) -> Non
 
     titles = list(found)
     assert titles[0] == "General"
+    assert {"Gurt", "Gurt (admins)"} <= set(titles)
     assert titles.index("Quotes (admins)") == titles.index("Quotes") + 1
     assert "`/ping`\n-# Check that the bot is responding" in found["General"]
     assert "`/quote top`\n-# Show who gets quoted the most" in found["Quotes"]
@@ -125,7 +126,8 @@ def test_menu_jumps_to_a_page_and_follows_the_buttons(bot: GurtBot) -> None:
         return [option.label for option in view.jump.options if option.default]
 
     async def navigate() -> None:
-        view = HelpView(make_interaction(bot), load, await load(1), ["One", "Two", "Three"])
+        view = HelpView(make_interaction(bot), load, ["One", "Two", "Three"])
+        await view.open()
         assert selected(view) == ["One"]
 
         press = make_interaction(bot)

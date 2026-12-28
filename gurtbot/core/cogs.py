@@ -4,6 +4,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+# The key in a command's extras for its title in the command list, if it isn't the feature's name.
+HELP_TITLE = "help_title"
+
 
 @app_commands.default_permissions(administrator=True)
 class AdminCog(commands.GroupCog):
