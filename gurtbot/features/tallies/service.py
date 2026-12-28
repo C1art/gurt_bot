@@ -87,6 +87,8 @@ class TallyService:
     async def resolve(self, server_id: int, text: str) -> int:
         """Return the number of the tally someone means by a number, a name or part of one."""
         text = " ".join(text.split())
+        if len(text) > MAX_NAME_LENGTH:
+            raise _nothing_matches()
         async with self._sessions() as session:
             repo = TallyRepo(session)
             digits = text.removeprefix("#")
@@ -102,7 +104,7 @@ class TallyService:
                 return tally.number
             matches = await repo.list_highest(server_id, text, offset=0, limit=2)
         if not matches:
-            raise UserError("There's no tally like that. Find one with `/tally list`.")
+            raise _nothing_matches()
         if len(matches) > 1:
             raise UserError("Several tallies match that. Pick one from the list as you type.")
         return matches[0].number
@@ -307,3 +309,7 @@ def _is_number(text: str) -> bool:
 
 def _no_such_tally(number: int | str) -> UserError:
     return UserError(f"There's no tally #{number}. It may have been deleted.")
+
+
+def _nothing_matches() -> UserError:
+    return UserError("There's no tally like that. Find one with `/tally list`.")

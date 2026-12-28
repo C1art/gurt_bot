@@ -300,7 +300,14 @@ def test_tallies_are_found_by_number_name_or_part_of_a_name(
 
 @pytest.mark.parametrize(
     ("text", "expected"),
-    [("9", "no tally #9"), ("9" * 20, "no tally"), ("nope", "no tally like"), ("ing", "Several")],
+    [
+        ("9", "no tally #9"),
+        ("9" * 20, "no tally"),
+        # The most Discord allows in an option.
+        ("9" * 6000, "no tally like"),
+        ("nope", "no tally like"),
+        ("ing", "Several"),
+    ],
 )
 def test_unclear_tallies_are_refused(board: Board, text: str, expected: str) -> None:
     board.create("eating")
