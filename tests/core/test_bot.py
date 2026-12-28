@@ -69,3 +69,33 @@ def test_failed_sync_is_logged_and_does_not_stop_startup(
 
     assert "Command sync failed" in caplog.text
     assert "discord is down" in caplog.text
+
+
+def test_disabled_features_are_skipped(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("DISABLED_FEATURES", "quotes, qoutes")
+    bot = GurtBot()
+
+    asyncio.run(bot.load_features())
+
+    names = {command.name for command in bot.tree.get_commands()}
+    assert "quote" not in names
+    assert "ping" in names
+    assert "DISABLED_FEATURES has an unknown feature: qoutes" in caplog.text
+
+
+def test_any_feature_can_hold_back_automatic_replies() -> None:
+    bot = GurtBot()
+    message = MagicMock()
+
+    assert asyncio.run(bot.allows_automatic_reply(message))
+    bot.reply_checks += [AsyncMock(return_value=True), AsyncMock(return_value=False)]
+    assert not asyncio.run(bot.allows_automatic_reply(message))
+
+
+def test_sayings_come_from_every_source() -> None:
+    bot = GurtBot()
+    bot.saying_sources += [AsyncMock(return_value=[(1, "a")]), AsyncMock(return_value=[(2, "b")])]
+
+    assert asyncio.run(bot.get_sayings(10)) == [(1, "a"), (2, "b")]

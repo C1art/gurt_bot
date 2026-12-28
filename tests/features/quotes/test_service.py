@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from itertools import count
 
 import pytest
 
@@ -37,6 +38,7 @@ class Book:
         self.service = service
         self.clock = clock
         self._runner = runner
+        self._unique = count(1)
 
     def run[T](self, awaitable: Awaitable[T]) -> T:
         async def wait() -> T:
@@ -46,7 +48,7 @@ class Book:
 
     def save(
         self,
-        text: str = "hello",
+        text: str | None = None,
         *,
         server: int = SERVER,
         saver: int = SAM,
@@ -60,7 +62,7 @@ class Book:
                 server_id=server,
                 saver_id=saver,
                 person_id=person,
-                text=text,
+                text=f"quote {next(self._unique)}" if text is None else text,
                 source=source,
                 unlimited=unlimited,
             )
@@ -134,6 +136,43 @@ def test_saving_a_message_twice_returns_the_first_quote_without_using_a_save(boo
     assert not first.already_saved
     assert again.already_saved
     assert again.quote.number == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "again"),
+    [
+        ("I don't need a map.", "i dont need  a MAP"),
+        ("Straße!", "STRASSE"),
+        ("caf\u00e9", "cafe\u0301"),
+        ("😂", "😂"),
+    ],
+)
+def test_same_wording_is_a_duplicate_whoever_said_it(book: Book, first: str, again: str) -> None:
+    book.set_limits(daily=1)
+    book.save(first)
+
+    # Neither the limit nor being exempt from it changes this.
+    for unlimited in (False, True):
+        for person in (KIM, ALEX):
+            result = book.save(again, person=person, message=77, unlimited=unlimited)
+            assert result.already_saved
+            assert (result.quote.number, result.quote.text) == (1, first)
+            assert result.quote.person_id == KIM
+
+
+@pytest.mark.parametrize(
+    ("first", "other"), [("I need a map", "I need two maps"), ("😂", "🔥"), ("...", "!?")]
+)
+def test_different_wording_is_not_a_duplicate(book: Book, first: str, other: str) -> None:
+    book.save(first)
+
+    assert not book.save(other).already_saved
+
+
+def test_same_wording_can_be_saved_in_another_server(book: Book) -> None:
+    book.save("hello")
+
+    assert not book.save("hello", server=2).already_saved
 
 
 def test_simultaneous_saves_respect_the_limit(book: Book) -> None:
@@ -311,7 +350,7 @@ def test_most_quoted_people_come_first(book: Book) -> None:
 
 
 def test_other_servers_never_see_the_quote(book: Book) -> None:
-    book.save()
+    book.save("hello")
     service = book.service
     lookups: list[Callable[[], Awaitable[object]]] = [
         lambda: service.get(2, 1),
@@ -326,3 +365,14 @@ def test_other_servers_never_see_the_quote(book: Book) -> None:
         with pytest.raises(UserError):
             book.run(look_up())
     assert book.run(service.get(SERVER, 1)).text == "hello"
+
+
+def test_sayings_are_random_quotes_from_one_server(book: Book) -> None:
+    book.save_many(30)
+    book.save("elsewhere", server=2)
+
+    sayings = book.run(book.service.get_sayings(SERVER))
+
+    assert len(set(sayings)) == 10
+    assert {person for person, _ in sayings} == {KIM}
+    assert "elsewhere" not in {text for _, text in sayings}

@@ -1,4 +1,5 @@
 import math
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -11,6 +12,7 @@ from gurtbot.features.quotes.repo import QuoteRepo
 MAX_TEXT_LENGTH = 1000
 PAGE_SIZE = 10
 TOP_SIZE = 10
+SAYINGS_SIZE = 10
 DAY = timedelta(days=1)
 MONTH = timedelta(days=30)
 
@@ -82,6 +84,9 @@ class QuoteService:
                 existing = await repo.find_by_message(server_id, source.message_id)
                 if existing:
                     return SaveResult(existing, already_saved=True)
+            for quote in await repo.list_all(server_id):
+                if _wording(quote.text) == _wording(text):
+                    return SaveResult(quote, already_saved=True)
 
             # Read after taking the lock, so saves are timed in the order they happen.
             now = self._now()
@@ -116,6 +121,12 @@ class QuoteService:
         if quote is None:
             raise _nothing_found(person_id, None)
         return quote
+
+    async def get_sayings(self, server_id: int) -> Sequence[tuple[int, str]]:
+        """Return a few random quotes as pairs of a person and a text."""
+        async with self._sessions() as session:
+            quotes = await QuoteRepo(session).list_random(server_id, SAYINGS_SIZE)
+        return [(quote.person_id, quote.text) for quote in quotes]
 
     async def get_page(
         self, server_id: int, number: int, *, person_id: int | None = None, text: str | None = None
@@ -185,6 +196,13 @@ class QuoteService:
                 server.usage_reset_at = self._now()
             else:
                 await repo.set_usage_reset(server_id, saver_id, self._now())
+
+
+def _wording(text: str) -> str:
+    """Reduce text to its letters and digits, so quotes that only look different match."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    # Text without any, such as emoji, only matches itself.
+    return "".join(character for character in folded if character.isalnum()) or text
 
 
 async def _check_limits(repo: QuoteRepo, server: QuoteServer, saver_id: int, now: datetime) -> None:

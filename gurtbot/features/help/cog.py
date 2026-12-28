@@ -1,5 +1,7 @@
-from collections.abc import Iterator
-from typing import Any
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from itertools import batched
+from typing import Any, Self
 
 import discord
 from discord import app_commands
@@ -7,22 +9,61 @@ from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
 from gurtbot.core.discovery import FEATURES_PACKAGE
+from gurtbot.core.views import LoadPage, Page, PagesView
 
 GENERAL = "General"
+# Few enough to fit on a screen without scrolling.
+COMMANDS_PER_PAGE = 8
 
 # Any: commands belong to different cogs and take different options.
 type AnyCommand = app_commands.Command[Any, ..., Any] | app_commands.Group
 
 
+@dataclass(frozen=True)
+class Section:
+    title: str
+    entries: Sequence[str]
+
+
 class Help(commands.Cog):
     @app_commands.command(description="List everything GurtBot can do")
     async def help(self, interaction: discord.Interaction[GurtBot]) -> None:
-        embed = build_help(interaction.client, interaction.permissions)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        bot = interaction.client
+        sections = build_sections(bot, interaction.permissions)
+
+        async def load(number: int) -> Page:
+            return build_page(bot, sections, number)
+
+        await interaction.response.defer(ephemeral=True)
+        titles = [section.title for section in sections]
+        await HelpView(interaction, load, await load(1), titles).display(interaction)
 
 
-def build_help(bot: GurtBot, permissions: discord.Permissions) -> discord.Embed:
-    """List the commands that someone with these permissions can use, grouped by feature."""
+class HelpView(PagesView):
+    def __init__(
+        self,
+        interaction: discord.Interaction[GurtBot],
+        load: LoadPage,
+        page: Page,
+        titles: Sequence[str],
+    ) -> None:
+        self._titles = titles
+        super().__init__(interaction, load, page)
+
+    def _set_page(self, page: Page) -> None:
+        super()._set_page(page)
+        self.jump.options = [
+            discord.SelectOption(label=title, value=str(number), default=number == page.number)
+            for number, title in enumerate(self._titles, start=1)
+        ]
+
+    @discord.ui.select()
+    async def jump(self, interaction: discord.Interaction, select: discord.ui.Select[Self]) -> None:
+        await self._turn_to(interaction, int(select.values[0]))
+
+
+def build_sections(bot: GurtBot, permissions: discord.Permissions) -> list[Section]:
+    """Group the commands that someone with these permissions can use, one section per page."""
     features: dict[str, list[str]] = {}
     restricted: dict[str, list[str]] = {}
     for command in bot.tree.get_commands():
@@ -30,25 +71,37 @@ def build_help(bot: GurtBot, permissions: discord.Permissions) -> discord.Embed:
         is_restricted = required is not None
         if is_restricted and not (permissions.administrator or required.is_subset(permissions)):
             continue
-        sections = restricted if is_restricted else features
-        sections.setdefault(_feature_title(command), []).extend(_describe(bot, command))
+        group = restricted if is_restricted else features
+        group.setdefault(_feature_title(command), []).extend(_describe(bot, command))
 
-    general = [lines[0] for lines in features.values() if len(lines) == 1]
+    # A page for a single command would be a waste, so those share one.
+    groups = {GENERAL: [entries[0] for entries in features.values() if len(entries) == 1]}
+    for title in dict.fromkeys([*features, *restricted]):
+        entries = features.get(title, [])
+        if len(entries) > 1:
+            groups[title] = entries
+        if title in restricted:
+            groups[f"{title} (admins)"] = restricted[title]
+    return [section for title, entries in groups.items() for section in _split(title, entries)]
+
+
+def _split(title: str, entries: Sequence[str]) -> Iterator[Section]:
+    for part, page_entries in enumerate(batched(entries, COMMANDS_PER_PAGE, strict=False), start=1):
+        yield Section(title if part == 1 else f"{title}, part {part}", page_entries)
+
+
+def build_page(bot: GurtBot, sections: Sequence[Section], number: int) -> Page:
+    section = sections[number - 1]
     embed = discord.Embed(
-        description="Select a command to start using it.", color=discord.Color.blurple()
+        title=section.title,
+        description="\n".join(section.entries),
+        color=discord.Color.blurple(),
     )
     embed.set_author(
         name="GurtBot commands", icon_url=bot.user.display_avatar.url if bot.user else None
     )
-    embed.set_footer(text="<required>  [optional]")
-    if general:
-        embed.add_field(name=GENERAL, value="\n".join(general), inline=False)
-    for title, lines in features.items():
-        if len(lines) > 1:
-            embed.add_field(name=title, value="\n".join(lines), inline=False)
-    for title, lines in restricted.items():
-        embed.add_field(name=f"{title} (admins)", value="\n".join(lines), inline=False)
-    return embed
+    embed.set_footer(text=f"Page {number} of {len(sections)}  ·  <required>  [optional]")
+    return Page(embed, number, len(sections))
 
 
 def _feature_title(command: AnyCommand | app_commands.ContextMenu) -> str:

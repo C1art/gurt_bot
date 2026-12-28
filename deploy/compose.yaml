@@ -40,6 +40,8 @@ services:
     environment:
       DATABASE_URL: *database-url
       DISCORD_TOKEN: ${DISCORD_TOKEN:?set it in .env}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      DISABLED_FEATURES: ${DISABLED_FEATURES:-}
 
 volumes:
   db-data:

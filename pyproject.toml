@@ -1,11 +1,12 @@
 [project]
 name = "gurt-bot"
-version = "0.1.4"
+version = "0.2.0"
 description = "GurtBot is a general-purpose Discord bot for small, close-knit servers: one process of independent feature modules, self-hosted with Docker Compose on an arm64 Raspberry Pi."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "anthropic>=2.25.0",
     "asyncpg>=0.32.0",
     "discord-py>=2.7.1",
     "python-dotenv>=1.2.5",

@@ -1,12 +1,14 @@
 import logging
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from gurtbot.core.config import get_disabled_features
 from gurtbot.core.database import create_engine, create_sessions
-from gurtbot.core.discovery import find_features
+from gurtbot.core.discovery import FEATURES_PACKAGE, find_features
 from gurtbot.core.errors import handle_interaction_error, new_reference
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,10 @@ class GurtBot(commands.Bot):
         self.sessions = create_sessions(self._engine)
         # Discord's IDs for slash commands, by top-level name. Empty if the sync failed.
         self.command_ids: dict[str, int] = {}
+        # Lets a feature hold back other features' automatic replies to a message.
+        self.reply_checks: list[Callable[[discord.Message], Awaitable[bool]]] = []
+        # Lets features offer random things that people said in a server, with who said them.
+        self.saying_sources: list[Callable[[int], Awaitable[Sequence[tuple[int, str]]]]] = []
 
     async def setup_hook(self) -> None:
         await self.load_features()
@@ -47,9 +53,27 @@ class GurtBot(commands.Bot):
         await self._engine.dispose()
 
     async def load_features(self) -> None:
-        for name in find_features():
+        features = {name.removeprefix(f"{FEATURES_PACKAGE}."): name for name in find_features()}
+        disabled = get_disabled_features()
+        for unknown in sorted(disabled - features.keys()):
+            logger.warning("DISABLED_FEATURES has an unknown feature: %s", unknown)
+        for short_name, name in features.items():
+            if short_name in disabled:
+                logger.info("Skipped disabled feature %s", name)
+                continue
             await self.load_extension(name)
             logger.info("Loaded feature %s", name)
+
+    async def allows_automatic_reply(self, message: discord.Message) -> bool:
+        """Return whether features may reply to a message that wasn't a command."""
+        for check in self.reply_checks:
+            if not await check(message):
+                return False
+        return True
+
+    async def get_sayings(self, server_id: int) -> Sequence[tuple[int, str]]:
+        """Return random things that people said in a server, with who said them."""
+        return [saying for source in self.saying_sources for saying in await source(server_id)]
 
     async def sync_commands(self) -> None:
         try:

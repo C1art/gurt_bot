@@ -4,4 +4,4 @@ from gurtbot.features.replies.service import ReplyService
 
 
 async def setup(bot: GurtBot) -> None:
-    await bot.add_cog(Replies(ReplyService()))
+    await bot.add_cog(Replies(bot, ReplyService()))

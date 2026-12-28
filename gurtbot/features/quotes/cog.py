@@ -44,8 +44,10 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
 
     async def cog_load(self) -> None:
         self._bot.tree.add_command(self._save_menu)
+        self._bot.saying_sources.append(self._service.get_sayings)
 
     async def cog_unload(self) -> None:
+        self._bot.saying_sources.remove(self._service.get_sayings)
         self._bot.tree.remove_command(self._save_menu.name, type=self._save_menu.type)
 
     async def save_message(
@@ -147,7 +149,7 @@ class Quotes(commands.GroupCog, name="quote", description="Save and look up quot
         embed = await _look_up_quote(interaction, result.quote)
         if result.already_saved:
             await interaction.edit_original_response(
-                content="That message is already saved.", embed=embed
+                content="That quote is already saved.", embed=embed
             )
         else:
             view = UndoView(interaction, self._service, result.quote)
