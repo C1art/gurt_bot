@@ -169,6 +169,16 @@ class ChatService:
                 return None
             return await repo.add_call(server_id, person_id, now, is_invited=is_invited)
 
+    async def reset_usage(self, server_id: int, person_id: int | None = None) -> None:
+        """Give one person, or everyone, all replies again. The budget isn't affected."""
+        async with self._sessions.begin() as session:
+            repo = ChatRepo(session)
+            await repo.lock_server(server_id)
+            await repo.stop_counting(server_id, person_id)
+        for server, person in list(self._told_at):
+            if server == server_id and person_id in (None, person):
+                del self._told_at[server, person]
+
     async def _say_out_of_replies(self, server_id: int, channel_id: int, person_id: int) -> Reply:
         """React once, then stay silent until there could be a reply again."""
         now = self._now()

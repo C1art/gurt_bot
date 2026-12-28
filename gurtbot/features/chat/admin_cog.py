@@ -60,6 +60,19 @@ class GurtAdmin(commands.GroupCog, name="gurt-admin", description="Manage how Gu
             ephemeral=True,
         )
 
+    @app_commands.command(
+        name="reset-usage", description="Give one person, or everyone, all their replies again"
+    )
+    @app_commands.describe(person="Leave empty to reset everyone")
+    async def reset_usage(
+        self, interaction: discord.Interaction[GurtBot], person: discord.User | None = None
+    ) -> None:
+        await self._service.reset_usage(get_server(interaction).id, person.id if person else None)
+        await interaction.response.send_message(
+            f"{person.mention if person else 'Everyone'} can get replies up to the limits again.",
+            ephemeral=True,
+        )
+
     @app_commands.command(description="Choose whether Gurt talks in a channel and its threads")
     @app_commands.describe(channel="The channel to change", on="Whether Gurt talks there")
     async def channel(

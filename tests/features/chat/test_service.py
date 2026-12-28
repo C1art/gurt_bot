@@ -190,6 +190,39 @@ def test_server_limit_is_shared_but_not_across_servers(room: Room) -> None:
     assert room.say(person=100, server=2).text
 
 
+def test_admin_can_give_one_person_their_replies_back(room: Room) -> None:
+    for person in (SAM, ALEX):
+        for _ in range(9):
+            room.say(person=person)
+    room.run(room.service.reset_usage(2))
+    assert room.say() == NOTHING
+
+    room.run(room.service.reset_usage(SERVER, SAM))
+
+    assert [bool(room.say().text) for _ in range(9)] == [True] * 8 + [False]
+    assert room.say(person=ALEX) == NOTHING
+
+
+def test_admin_can_reset_everyone_without_resetting_the_cost(room: Room) -> None:
+    for person in range(25):
+        room.say(person=person)
+    assert not room.say().text
+
+    room.run(room.service.reset_usage(SERVER))
+
+    assert room.say().text
+    status = room.run(room.service.get_status(SERVER))
+    assert (status.replies_today, status.cost) == (1, 0.0026)
+
+
+def test_reset_does_not_raise_the_monthly_budget(room: Room) -> None:
+    room.ai.answer = Answer(MONTHLY_BUDGET, text="no")
+    room.say()
+    room.run(room.service.reset_usage(SERVER))
+
+    assert not room.say().text
+
+
 def test_monthly_budget_covers_all_servers(room: Room) -> None:
     room.ai.answer = Answer(MONTHLY_BUDGET, text="no")
     assert room.say().text

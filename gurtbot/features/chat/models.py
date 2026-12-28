@@ -50,6 +50,8 @@ class ChatCall(Base):
     called_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # Whether someone pinged Gurt, instead of Gurt joining in by itself.
     is_invited: Mapped[bool] = mapped_column(default=True, server_default=true())
+    # Whether it still counts towards the reply limits. The cost always counts.
+    is_counted: Mapped[bool] = mapped_column(default=True, server_default=true())
     # In billionths of a dollar.
     cost: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
 

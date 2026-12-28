@@ -87,6 +87,13 @@ class ChatRepo:
             update(ChatCall).where(ChatCall.id == call_id).values(cost=cost)
         )
 
+    async def stop_counting(self, server_id: int, person_id: int | None = None) -> None:
+        """Exclude the calls so far, by one person or by everyone, from the reply limits."""
+        query = update(ChatCall).where(ChatCall.server_id == server_id, ChatCall.is_counted)
+        if person_id is not None:
+            query = query.where(ChatCall.person_id == person_id)
+        await self._session.execute(query.values(is_counted=False))
+
     async def delete_call(self, call_id: int) -> None:
         await self._session.execute(delete(ChatCall).where(ChatCall.id == call_id))
 
@@ -101,9 +108,9 @@ class ChatRepo:
         after: datetime,
         is_invited: bool | None = None,
     ) -> Sequence[datetime]:
-        """Return when one person, or everyone, got an answer, oldest first."""
+        """Return when one person, or everyone, got an answer that counts, oldest first."""
         query = select(ChatCall.called_at).where(
-            ChatCall.server_id == server_id, ChatCall.called_at > after
+            ChatCall.server_id == server_id, ChatCall.called_at > after, ChatCall.is_counted
         )
         if person_id is not None:
             query = query.where(ChatCall.person_id == person_id)
