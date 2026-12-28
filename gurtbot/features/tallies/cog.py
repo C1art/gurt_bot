@@ -398,9 +398,13 @@ async def _update_posts(
     origin: Origin | None = None,
 ) -> None:
     """Show a tally's new state on its messages, except the origin, which is already current."""
-    posts = await service.get_posts(details.tally.server_id, details.tally.number)
+    server_id, number = details.tally.server_id, details.tally.number
+    posts = await service.get_posts(server_id, number)
     others = [post for post in posts if origin is None or post.message_id != origin.message_id]
-    await _edit_posts(bot, service, others, embed=tally_embed(details))
+    if others:
+        # Read again, because someone may have added to it in the meantime.
+        latest = await service.get(server_id, number)
+        await _edit_posts(bot, service, others, embed=tally_embed(latest))
 
 
 # Any: passes the new embed and buttons on to discord.py.

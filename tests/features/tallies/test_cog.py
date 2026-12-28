@@ -283,6 +283,16 @@ def test_counting_updates_the_other_messages_showing_the_tally() -> None:
         assert updated_posts(interaction) == [OTHER_ID]
 
 
+def test_other_messages_show_what_was_counted_in_the_meantime() -> None:
+    service = make_service()
+    service.get.return_value = make_details(15)
+    interaction = make_interaction()
+
+    run_bump(service, interaction)
+
+    assert "15 times" in sent(edit_of(interaction))["embed"].description
+
+
 @pytest.mark.parametrize("name", ["set", "rename"])
 def test_admin_changes_update_every_message_showing_the_tally(name: str) -> None:
     service = make_service()
@@ -293,6 +303,7 @@ def test_admin_changes_update_every_message_showing_the_tally(name: str) -> None
     rename: Any = cog.rename.callback
 
     if name == "set":
+        service.get.return_value = make_details(2)
         asyncio.run(set_count(cog, interaction, "8", 2))
         assert "2 times" in sent(edit_of(interaction))["embed"].description
     else:
