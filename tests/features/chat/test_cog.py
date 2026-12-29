@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -7,22 +7,38 @@ import discord
 import pytest
 
 from gurtbot.core.bot import GurtBot
-from gurtbot.features.chat.cog import FAILED, Chat
+from gurtbot.features.chat.cog import FAILED, Chat, build_prompt
 
 ME = 99
 
 
 # Any: a message can be given any attribute.
 def make_message(**details: Any) -> MagicMock:
-    message = MagicMock(raw_mentions=[ME], clean_content="@GurtBot Dev hi")
-    message.author.bot = False
+    message = MagicMock(raw_mentions=[ME], type=discord.MessageType.default)
+    message.author = MagicMock(id=2, bot=False, display_name="sam")
     message.guild.id = 10
+    message.guild.me.id = ME
     message.guild.me.display_name = "GurtBot Dev"
     message.channel.id = 5
     message.reply = AsyncMock()
     message.add_reaction = AsyncMock()
     message.configure_mock(**details)
+    set_history(message)
     return message
+
+
+def say(text: str, name: str = "sam", **details: Any) -> MagicMock:
+    author = MagicMock(id=ME if name == "GurtBot Dev" else 2, bot=False, display_name=name)
+    return make_message(content=text, clean_content=text, author=author, **details)
+
+
+def set_history(message: MagicMock, *newest_first: MagicMock) -> None:
+    async def history(*, limit: int, before: MagicMock) -> AsyncIterator[MagicMock]:
+        assert before is message
+        for found in newest_first[:limit]:
+            yield found
+
+    message.channel.history = history
 
 
 def answer(message: MagicMock, reply: str | None = "hello") -> AsyncMock:
@@ -34,18 +50,53 @@ def answer(message: MagicMock, reply: str | None = "hello") -> AsyncMock:
     return haiku.ask
 
 
-def test_ai_sees_gurt_instead_of_the_bots_name_on_discord() -> None:
-    message = make_message(clean_content="what does @GurtBot Dev think of @Dev")
+def test_ai_sees_the_chat_before_the_mention_oldest_first() -> None:
+    message = say("@GurtBot Dev is it good")
+    set_history(message, say("tacos", "GurtBot Dev"), say("@GurtBot Dev what's for dinner", "kim"))
 
-    answer(message).assert_awaited_once_with("what does @Gurt think of @Dev")
+    answer(message).assert_awaited_once_with(
+        "The chat so far:\n"
+        "kim: @Gurt what's for dinner\n"
+        "Gurt: tacos\n"
+        "\n"
+        "Reply to this message:\n"
+        "sam: @Gurt is it good"
+    )
+
+
+def test_ai_sees_only_the_last_messages() -> None:
+    message = say("@GurtBot Dev hi")
+    set_history(message, *(say(f"number {age}") for age in range(1, 31)))
+
+    asked = answer(message).await_args
+
+    assert asked
+    prompt = asked.args[0]
+    assert "sam: number 20\nsam: number 19\n" in prompt
+    assert "number 21" not in prompt
+
+
+def test_notices_and_messages_without_text_are_left_out() -> None:
+    joined = say("welcome", type=discord.MessageType.new_member)
+
+    assert build_prompt([joined, say("")], say("hi")) == "Reply to this message:\nsam: hi"
+
+
+def test_ai_sees_gurt_instead_of_the_bots_name_on_discord() -> None:
+    message = say("what does @GurtBot Dev think of @Dev")
+
+    assert build_prompt([], message).endswith("sam: what does @Gurt think of @Dev")
+
+
+def test_line_breaks_cannot_fake_other_people() -> None:
+    assert build_prompt([], say("hi\nkim: bye")).endswith("\nsam: hi kim: bye")
 
 
 def test_mention_gets_a_reply_that_pings_nobody() -> None:
     message = make_message()
 
-    ask = answer(message)
+    answer(message)
 
-    ask.assert_awaited_once_with("@Gurt hi")
     message.reply.assert_awaited_once()
     assert message.reply.await_args.args == ("hello",)
     allowed = message.reply.await_args.kwargs["allowed_mentions"]

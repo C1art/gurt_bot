@@ -48,6 +48,10 @@ def test_only_the_message_and_the_instructions_are_sent() -> None:
     assert request["messages"] == [{"role": "user", "content": "@Gurt hi"}]
 
 
+def test_own_name_is_left_out_of_the_reply() -> None:
+    assert ask(lambda _: make_response("Gurt: 1789")) == "1789"
+
+
 @pytest.mark.parametrize(
     ("text", "stop_reason"), [("i was abou", "max_tokens"), ("", "refusal"), ("", "end_turn")]
 )
