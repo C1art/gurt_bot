@@ -1,11 +1,12 @@
 import logging
+from pathlib import Path
 
 import anthropic
 
 logger = logging.getLogger(__name__)
 
 MODEL = "claude-haiku-5-5"
-INSTRUCTIONS = "You're replying to a message on Discord. Keep your reply under 300 characters."
+INSTRUCTIONS = (Path(__file__).parent / "instructions.txt").read_text(encoding="utf-8").strip()
 # Far more than a reply needs, because thinking counts towards this too.
 MAX_TOKENS = 4096
 TIMEOUT_SECONDS = 20
