@@ -22,7 +22,7 @@ class ChatChannel(Base):
     # Someone asked for silence.
     quiet_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     quieted_by: Mapped[int | None] = mapped_column(BigInteger)
-    # A conversation turned serious.
+    # Not used anymore, but releases up to 0.2.1 still need the column.
     serious_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

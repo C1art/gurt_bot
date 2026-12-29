@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from gurtbot.core.database import Sessions
-from gurtbot.features.chat.filters import mentions_self_harm
 from gurtbot.features.chat.models import ChatOnlineTime
 from gurtbot.features.chat.pacing import DAY, SERVER_PACE
 from gurtbot.features.chat.repo import ChatRepo
@@ -120,7 +119,7 @@ class JoinService:
             )
         else:
             return False
-        if not chance or mentions_self_harm(text):
+        if not chance:
             return False
         joined_at = self._joined_at.get(channel_id, now - DAY)
         # The break is between conversations. During a test, it would allow only one try.

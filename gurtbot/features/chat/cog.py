@@ -76,7 +76,7 @@ class Gurt(
             return True
         channel_id = settings_channel_id(message.channel)
         state = await self._service.get_channel_state(message.guild.id, channel_id)
-        if not state.allows_uninvited:
+        if not state.can_talk:
             return False
         # A message to Gurt gets an answer already, so it doesn't need a second one.
         return not self._is_for_gurt(message) or not await self._service.can_answer(
@@ -132,7 +132,6 @@ class Gurt(
             server_id,
             settings_channel_id(message.channel),
             message.author.id,
-            is_invited=cue is Cue.PING,
         ):
             return False
         if cue is Cue.PING:
@@ -393,6 +392,11 @@ async def _post(message: discord.Message, reply: Reply) -> discord.Message | Non
         except discord.Forbidden:
             # Reacting has its own permission, so the text may still work.
             logger.warning("Not allowed to add reactions: channel=%s", message.channel.id)
+        except discord.HTTPException as error:
+            if error.status != 400:
+                raise
+            # The AI can pick anything, including what isn't an emoji on Discord.
+            logger.warning("Discord refused the reaction %r: %s", reply.emoji, error)
     if not reply.text:
         return None
     async with message.channel.typing():

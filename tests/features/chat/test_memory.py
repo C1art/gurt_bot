@@ -164,44 +164,20 @@ def test_private_messages_and_opted_out_people_are_left_out(diary: Diary) -> Non
     assert "secret" not in diary.ai.asked[0]
 
 
-@pytest.mark.parametrize("table", ["server", "channel", "serious"])
-def test_nothing_is_noted_where_gurt_is_off_or_it_got_serious(diary: Diary, table: str) -> None:
+@pytest.mark.parametrize("table", ["server", "channel"])
+def test_nothing_is_noted_where_gurt_is_off(diary: Diary, table: str) -> None:
     async def change() -> None:
         async with diary.sessions.begin() as session:
             repo = ChatRepo(session)
             if table == "server":
                 (await repo.lock_server(SERVER)).is_on = False
-                return
-            channel = await repo.lock_channel(SERVER, CHANNEL)
-            if table == "channel":
-                channel.is_on = False
             else:
-                channel.serious_until = START + timedelta(hours=1)
+                (await repo.lock_channel(SERVER, CHANNEL)).is_on = False
 
     diary.run(change())
     diary.visit()
 
     assert not diary.ai.asked
-
-
-def test_what_was_said_while_it_was_serious_is_left_out(diary: Diary) -> None:
-    async def end_serious_time() -> None:
-        async with diary.sessions.begin() as session:
-            channel = await ChatRepo(session).lock_channel(SERVER, CHANNEL)
-            channel.serious_until = START
-
-    diary.run(end_serious_time())
-    diary.run(diary.service.note_visit(SERVER, CHANNEL, CHANNEL))
-    diary.now += timedelta(minutes=20)
-    diary.finish(
-        [
-            ChatMessage(n, SAM, "sam", f"message {n}", START + timedelta(minutes=n))
-            for n in range(-4, 5)
-        ]
-    )
-
-    assert "message 0" in diary.ai.asked[0]
-    assert "message -" not in diary.ai.asked[0]
 
 
 def test_replacing_a_note_while_everything_is_forgotten(diary: Diary) -> None:

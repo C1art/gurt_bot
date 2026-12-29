@@ -7,9 +7,8 @@ from datetime import UTC, datetime, timedelta
 from gurtbot.core.database import Sessions
 from gurtbot.core.errors import UserError
 from gurtbot.features.chat.ai import Ai, Answer
-from gurtbot.features.chat.filters import is_clearly_serious, mentions_self_harm
+from gurtbot.features.chat.filters import mentions_self_harm
 from gurtbot.features.chat.memory import MemoryService
-from gurtbot.features.chat.memory_repo import MemoryRepo
 from gurtbot.features.chat.models import ChatChannel, ChatPersonality
 from gurtbot.features.chat.mood import MoodPicker, split_moods
 from gurtbot.features.chat.pacing import (
@@ -39,7 +38,6 @@ from gurtbot.features.chat.scoring import Cue
 
 logger = logging.getLogger(__name__)
 
-SERIOUS_TIME = timedelta(hours=1)
 MAX_REPLY_LENGTH = 300
 # How often a reply with text may also come with an emoji.
 EMOJI_CHANCE = 0.25
@@ -64,11 +62,10 @@ NOTHING = Reply()
 class ChannelState:
     is_on: bool = True
     is_quiet: bool = False
-    is_serious: bool = False
 
     @property
-    def allows_uninvited(self) -> bool:
-        return self.is_on and not self.is_quiet and not self.is_serious
+    def can_talk(self) -> bool:
+        return self.is_on and not self.is_quiet
 
 
 @dataclass(frozen=True)
@@ -125,19 +122,6 @@ class ChatService:
         """Decide what to say to a message, given the ones around it, oldest first."""
         async with self._sessions() as session:
             hidden = set(await ChatRepo(session).list_opted_out(server_id))
-        everything = select_chat(messages, target_id, earlier)
-        if everything is None:
-            return NOTHING
-        seen = {message.id for message in everything.messages}
-        texts = [message.text for message in (*messages, *earlier) if message.id in seen]
-        if any(map(is_clearly_serious, texts)):
-            logger.info("Staying silent, because of a serious phrase: channel=%s", channel_id)
-            await self._note_serious(server_id, channel_id)
-            return NOTHING
-        is_dark = any(map(mentions_self_harm, texts))
-        if is_dark and cue is not Cue.PING:
-            return NOTHING
-
         personality = await self._find_personality(server_id)
         changed_at = personality.changed_at if personality else None
         chat = select_chat(
@@ -153,10 +137,7 @@ class ChatService:
             return NOTHING
         call_id = await self._start_call(server_id, person_id, cue)
         if call_id is None:
-            # Nothing judges this message, so a reaction could make light of something real.
-            if is_dark or cue is not Cue.PING:
-                return NOTHING
-            return await self._say_out_of_replies(server_id, channel_id, person_id)
+            return self._say_out_of_replies(server_id, person_id) if cue is Cue.PING else NOTHING
         worn_out = find_worn_out_words(messages)
         recall = await self._memory.recall(server_id, chat, hidden, worn_out, changed_at)
         text, moods = split_moods(_get_text(personality))
@@ -166,6 +147,7 @@ class ChatService:
             build_instructions(text, cue, mood),
             format_recall(recall) + format_chat(chat),
             worn_out,
+            can_stay_quiet=cue is not Cue.PING,
         )
         async with self._sessions.begin() as session:
             if answer is None:
@@ -174,16 +156,9 @@ class ChatService:
                 await ChatRepo(session).set_cost(call_id, answer.cost)
         if answer is None:
             return NOTHING
-        if answer.is_real:
-            logger.info("Staying silent, because it seems serious: channel=%s", channel_id)
-            await self._note_serious(server_id, channel_id)
-            return NOTHING
         if answer.remember:
             await self._memory.remember(server_id, person_id, answer.remember, chat)
-        reply = self._check(answer)
-        if reply != NOTHING and cue is Cue.PING and not is_dark:
-            await self._end_serious_time(server_id, channel_id)
-        return reply
+        return self._check(answer)
 
     def _check(self, answer: Answer) -> Reply:
         text = " ".join(answer.text.split()).removeprefix("Gurt:").strip()
@@ -233,44 +208,23 @@ class ChatService:
             if server == server_id and person_id in (None, person):
                 del self._told_at[server, person]
 
-    async def _say_out_of_replies(self, server_id: int, channel_id: int, person_id: int) -> Reply:
+    def _say_out_of_replies(self, server_id: int, person_id: int) -> Reply:
         """React once, then stay silent until there could be a reply again."""
         now = self._now()
         told_at = self._told_at.get((server_id, person_id))
         if told_at and now - told_at < PERSON_PACE.refill:
             return NOTHING
-        if (await self.get_channel_state(server_id, channel_id)).is_serious:
-            return NOTHING
         self._told_at[server_id, person_id] = now
         return Reply(emoji=OUT_OF_REPLIES)
 
-    async def _note_serious(self, server_id: int, channel_id: int) -> None:
-        async with self._sessions.begin() as session:
-            channel = await ChatRepo(session).lock_channel(server_id, channel_id)
-            channel.serious_until = self._now() + SERIOUS_TIME
-            # Nothing from such a conversation is remembered.
-            await MemoryRepo(session).delete_visits_under(server_id, channel_id)
-
-    async def _end_serious_time(self, server_id: int, channel_id: int) -> None:
-        """Let Gurt join in again, because it was just pinged about something harmless."""
-        now = self._now()
-        async with self._sessions.begin() as session:
-            channel = await ChatRepo(session).find_channel(server_id, channel_id)
-            if channel and channel.serious_until and channel.serious_until > now:
-                # Not emptied, so that no notes are written about what was said before this.
-                channel.serious_until = now
-
-    async def can_answer(
-        self, server_id: int, channel_id: int, person_id: int, *, is_invited: bool = True
-    ) -> bool:
+    async def can_answer(self, server_id: int, channel_id: int, person_id: int) -> bool:
         """Return whether someone may get an answer in a channel, apart from the limits."""
         async with self._sessions() as session:
             repo = ChatRepo(session)
             server = await repo.find_server(server_id)
             if server and not server.is_on:
                 return False
-            state = self._describe(await repo.find_channel(server_id, channel_id))
-            if not (state.is_on and not state.is_quiet if is_invited else state.allows_uninvited):
+            if not self._describe(await repo.find_channel(server_id, channel_id)).can_talk:
                 return False
             return person_id not in await repo.list_opted_out(server_id)
 
@@ -301,7 +255,6 @@ class ChatService:
         return ChannelState(
             is_on=channel.is_on,
             is_quiet=channel.quiet_until is not None and channel.quiet_until > now,
-            is_serious=channel.serious_until is not None and channel.serious_until > now,
         )
 
     async def turn_channel(self, server_id: int, channel_id: int, *, on: bool) -> None:

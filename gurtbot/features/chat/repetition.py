@@ -35,11 +35,11 @@ def find_worn_out_words(messages: Sequence[ChatMessage]) -> set[str]:
 
 
 async def ask_without_repeating(
-    ai: Ai, instructions: str, chat: str, worn_out: set[str]
+    ai: Ai, instructions: str, chat: str, worn_out: set[str], *, can_stay_quiet: bool = False
 ) -> Answer | None:
     """Ask for an answer, and once more if it uses a word that's worn out."""
-    answer = await ai.ask(instructions, chat)
-    repeated = worn_out & get_words(answer.text) if answer and not answer.is_real else set[str]()
+    answer = await ai.ask(instructions, chat, can_stay_quiet=can_stay_quiet)
+    repeated = worn_out & get_words(answer.text) if answer else set[str]()
     if answer is None or not repeated:
         return answer
     words = ", ".join(sorted(repeated))
@@ -48,6 +48,7 @@ async def ask_without_repeating(
         instructions,
         f"{chat}\n\nYou've already said this too often: {words}. Leave it and anything like it "
         "out, and don't mention that you do.",
+        can_stay_quiet=can_stay_quiet,
     )
     if second is None:
         return answer

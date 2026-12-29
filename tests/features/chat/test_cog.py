@@ -191,7 +191,7 @@ def test_threads_use_the_settings_of_their_channel() -> None:
 
     asyncio.run(cog.on_message(message))
 
-    service.can_answer.assert_awaited_once_with(10, 5, 2, is_invited=True)
+    service.can_answer.assert_awaited_once_with(10, 5, 2)
     assert service.respond.await_args.kwargs["channel_id"] == 5
 
 
@@ -219,7 +219,6 @@ def test_name_without_a_ping_only_sometimes_gets_an_answer(joins: bool) -> None:
     asyncio.run(cog.on_message(message))
 
     assert message.channel.send.await_count == joins
-    assert service.can_answer.await_args.kwargs == {"is_invited": False}
     if joins:
         assert service.respond.await_args.kwargs["cue"] is Cue.NAME
         service.joining.note_reply.assert_awaited_once_with(10, 5, 2, Cue.NAME)
@@ -323,9 +322,16 @@ def test_problem_with_one_message_does_not_lose_the_next() -> None:
     second.channel.send.assert_awaited_once()
 
 
-def test_text_is_still_posted_without_permission_to_react() -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        discord.Forbidden(MagicMock(status=403), "Missing Access"),
+        discord.HTTPException(MagicMock(status=400), "Unknown Emoji"),
+    ],
+)
+def test_text_is_still_posted_if_reacting_fails(error: discord.HTTPException) -> None:
     message = make_message()
-    message.add_reaction.side_effect = discord.Forbidden(MagicMock(status=403), "Missing Access")
+    message.add_reaction.side_effect = error
 
     asyncio.run(make_cog(Reply("no", "💀"))[0].on_message(message))
 
@@ -339,7 +345,6 @@ def test_text_is_still_posted_without_permission_to_react() -> None:
         (ChannelState(), True, False),
         (ChannelState(is_on=False), False, False),
         (ChannelState(is_quiet=True), False, False),
-        (ChannelState(is_serious=True), False, False),
     ],
 )
 def test_other_automatic_replies_follow_the_channel(

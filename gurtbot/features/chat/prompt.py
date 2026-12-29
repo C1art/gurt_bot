@@ -20,13 +20,13 @@ _HINTS = {
     Cue.PING: "",
     Cue.NAME: (
         "\n\nThis time nobody pinged you: the message only has your name in it. If they're talking "
-        "to you, or it's a jab at you, answer as usual. If they only mention you in passing, say "
-        "nothing."
+        "to you, or it's a jab at you, answer as usual. If they only mention you in passing, stay "
+        "quiet."
     ),
     Cue.FOLLOW_UP: (
         "\n\nThis time nobody pinged you or said your name, but you were just part of this chat. "
         "If the message carries on with you, answer as usual. If it's meant for someone else, or "
-        "there's nothing left to say, say nothing."
+        "there's nothing left to say, stay quiet."
     ),
 }
 

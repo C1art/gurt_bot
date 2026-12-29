@@ -84,12 +84,3 @@ class MemoryRepo:
 
     async def delete_visits(self, server_id: int) -> None:
         await self._session.execute(delete(ChatVisit).where(ChatVisit.server_id == server_id))
-
-    async def delete_visits_under(self, server_id: int, settings_channel_id: int) -> None:
-        """Delete the visits to a channel and its threads."""
-        await self._session.execute(
-            delete(ChatVisit).where(
-                ChatVisit.server_id == server_id,
-                ChatVisit.settings_channel_id == settings_channel_id,
-            )
-        )

@@ -254,11 +254,7 @@ class MemoryService:
             channel = await repo.find_channel(visit.server_id, visit.settings_channel_id)
         if (server and not server.is_on) or (channel and not channel.is_on):
             return None
-        # Nothing from a serious conversation is remembered.
-        serious_until = channel.serious_until if channel else None
-        if serious_until is None:
-            return visit.started_at - LEAD_TIME
-        return serious_until if serious_until <= self._now() else None
+        return visit.started_at - LEAD_TIME
 
     async def _write_notes(
         self, server_id: int, transcript: Transcript, old: Sequence[Memory]

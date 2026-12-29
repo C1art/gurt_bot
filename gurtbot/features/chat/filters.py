@@ -1,7 +1,6 @@
 import re
 
-# Only phrases that are rarely part of a joke: messages with them are never sent to the AI.
-# Anything less clear, such as "kms", is left to its judgment.
+# Only phrases that are rarely part of a joke: nothing is remembered from chats with them.
 _SERIOUS = re.compile(
     r"""\b(
         passed\ away | hospice | chemo(therapy)? | miscarriage | stillborn

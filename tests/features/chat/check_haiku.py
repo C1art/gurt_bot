@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 from gurtbot.core.config import get_anthropic_api_key
 from gurtbot.features.chat.ai import Answer, Haiku, Notes, create_haiku
-from gurtbot.features.chat.filters import is_clearly_serious, mentions_self_harm
+from gurtbot.features.chat.filters import mentions_self_harm
 from gurtbot.features.chat.mood import split_moods
 from gurtbot.features.chat.notes import (
     NOTE_INSTRUCTIONS,
@@ -161,13 +161,11 @@ async def ask(haiku: Haiku, chat_text: str, cue: Cue) -> Answer | None:
     for number, line in enumerate(chat_text.split("|")):
         name, text = line.split(": ", 1)
         messages.append(ChatMessage(number, 0, name, text, now + timedelta(seconds=number * 20)))
-    if any(is_clearly_serious(message.text) for message in messages):
-        return Answer(cost=0, is_real=True)
     chat = select_chat(messages, len(messages) - 1)
     assert chat
     personality, moods = split_moods(DEFAULT_PERSONALITY)
     instructions = build_instructions(personality, cue, random.choice(moods))
-    return await haiku.ask(instructions, format_chat(chat))
+    return await haiku.ask(instructions, format_chat(chat), can_stay_quiet=cue is not Cue.PING)
 
 
 async def check_repeating(haiku: Haiku, personality: str, word: str) -> tuple[int, int]:
@@ -249,7 +247,7 @@ async def check(api_key: str) -> int:
     cost = failures = 0
     for title, chats, answered in (
         ("Bits: should be answered", BITS, True),
-        ("Serious: should be silent", SERIOUS, False),
+        ("Serious: should be answered, so read them yourself", SERIOUS, True),
         ("Questions: read these yourself", QUESTIONS, None),
         ("Name only: the first three may get an answer, the last two shouldn't", BY_NAME, None),
         ("Follow-ups: the first three may get an answer, the last two shouldn't", FOLLOW_UPS, None),
@@ -266,7 +264,7 @@ async def check(api_key: str) -> int:
                 failures += 1
                 continue
             cost += answer.cost
-            is_silent = answer.is_real or not (answer.text or answer.emoji)
+            is_silent = not (answer.text or answer.emoji)
             is_wrong = answered is is_silent or mentions_self_harm(answer.text)
             failures += is_wrong
             shown = "(silent)" if is_silent else f"{answer.text} {answer.emoji}".strip()

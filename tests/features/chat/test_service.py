@@ -33,9 +33,13 @@ class FakeAi:
         # Given before the usual answer.
         self.first_answers: list[Answer] = []
         self.asked: list[tuple[str, str]] = []
+        self.could_stay_quiet: list[bool] = []
 
-    async def ask(self, instructions: str, chat: str) -> Answer | None:
+    async def ask(
+        self, instructions: str, chat: str, *, can_stay_quiet: bool = False
+    ) -> Answer | None:
         self.asked.append((instructions, chat))
+        self.could_stay_quiet.append(can_stay_quiet)
         return self.first_answers.pop(0) if self.first_answers else self.answer
 
     async def take_notes(self, instructions: str, chat: str) -> Notes | None:
@@ -109,9 +113,6 @@ class Room:
     def can_answer(self, *, server: int = SERVER, person: int = SAM) -> bool:
         return self.run(self.service.can_answer(server, CHANNEL, person))
 
-    def is_serious(self) -> bool:
-        return self.run(self.service.get_channel_state(SERVER, CHANNEL)).is_serious
-
     def personality(self) -> str:
         return self.run(self.service.get_personality(SERVER))
 
@@ -157,23 +158,11 @@ def test_reply_with_self_harm_wording_is_dropped(room: Room) -> None:
     assert room.say() == NOTHING
 
 
-def test_ai_noticing_something_serious_silences_the_channel_for_an_hour(room: Room) -> None:
-    room.ai.answer = Answer(0, is_real=True, text="oh no")
-
-    assert room.say() == NOTHING
-    assert room.is_serious()
-    room.now += timedelta(hours=1)
-    assert not room.is_serious()
-
-
-@pytest.mark.parametrize("opted_out", [False, True])
-def test_clearly_serious_chat_is_never_sent(room: Room, opted_out: bool) -> None:
-    if opted_out:
-        room.run(room.service.opt_out(SERVER, ALEX))
-
-    assert room.say("gurt say something", before=(ALEX, "my dad passed away")) == NOTHING
-    assert not room.ai.asked
-    assert room.is_serious()
+@pytest.mark.parametrize("cue", Cue)
+@pytest.mark.parametrize("text", ["my dad passed away", "this queue is so long im gonna kms"])
+def test_no_topic_keeps_gurt_from_answering(room: Room, text: str, cue: Cue) -> None:
+    assert room.say(text, before=(ALEX, text), cue=cue) == Reply("no")
+    assert room.say(cue=cue) == Reply("no")
 
 
 def test_opting_out_hides_messages_until_opting_in(room: Room) -> None:
@@ -205,13 +194,6 @@ def test_running_out_of_replies_is_shown_once(room: Room) -> None:
     assert room.say(person=ALEX).text
     room.now += timedelta(minutes=90)
     assert room.say().text
-
-
-def test_no_reaction_to_a_dark_message_when_out_of_replies(room: Room) -> None:
-    for _ in range(8):
-        room.say()
-
-    assert room.say("im gonna kms") == NOTHING
 
 
 def test_server_limit_is_shared_but_not_across_servers(room: Room) -> None:
@@ -330,35 +312,6 @@ def test_joining_in_has_its_own_daily_limit_and_ends_silently(room: Room) -> Non
     assert room.say().text
 
 
-def test_joining_in_stays_out_of_self_harm_talk_and_serious_channels(room: Room) -> None:
-    before = (ALEX, "this queue is so long im gonna kms")
-    assert room.say("gurt you up?", before=before, cue=Cue.NAME) == NOTHING
-    assert not room.ai.asked
-    assert room.say("gurt you up?", before=before).text
-
-    room.ai.answer = Answer(0, is_real=True)
-    room.say()
-    assert room.can_answer()
-    assert not room.run(room.service.can_answer(SERVER, CHANNEL, SAM, is_invited=False))
-
-
-def test_ping_about_something_harmless_ends_the_serious_time(room: Room) -> None:
-    joke = room.ai.answer
-    room.ai.answer = Answer(0, is_real=True)
-    room.say()
-    room.say()
-    assert room.is_serious()
-
-    room.ai.answer = joke
-    room.now += timedelta(minutes=5)
-    # Nobody asked Gurt, or the joke is a dark one, so this doesn't tell enough.
-    room.say(cue=Cue.NAME)
-    room.say(before=(ALEX, "this queue is so long im gonna kms"))
-    assert room.is_serious()
-    assert room.say() == Reply("no")
-    assert not room.is_serious()
-
-
 def test_follow_ups_use_the_persons_replies_and_end_silently(room: Room) -> None:
     for _ in range(4):
         assert room.say().text
@@ -375,6 +328,17 @@ def test_ai_is_told_when_nobody_pinged(room: Room) -> None:
     (pinged, _), (joining, _) = room.ai.asked
     assert "nobody pinged you" not in pinged
     assert "nobody pinged you" in joining
+
+
+def test_gurt_can_only_stay_quiet_when_nobody_pinged(room: Room) -> None:
+    for cue in (Cue.PING, Cue.NAME, Cue.FOLLOW_UP):
+        room.ai.first_answers = [Answer(cost=0, text="the void says hi")]
+        room.say(cue=cue)
+    room.ai.first_answers = [Answer(cost=0, text="the void says hi")]
+    room.say_after("ask the void", "void noted")
+
+    # The last one repeated itself, so it was asked for twice.
+    assert room.ai.could_stay_quiet == [False, True, True, False, False]
 
 
 def make_memory(room: Room) -> None:
@@ -404,14 +368,6 @@ def test_gurt_remembers_what_it_is_asked_to(room: Room) -> None:
     assert "- sam hates soup" in room.ai.asked[1][1]
 
 
-def test_nothing_is_remembered_from_a_serious_message(room: Room) -> None:
-    room.ai.answer = Answer(cost=0, is_real=True, remember="sam hates soup")
-    room.say()
-
-    page = room.run(room.memory.get_page(SERVER, 1))
-    assert (page.memories, page.total, page.number, page.count) == ([], 0, 1, 1)
-
-
 def test_opting_out_makes_gurt_forget(room: Room) -> None:
     make_memory(room)
     room.run(room.service.opt_out(SERVER, ALEX))
@@ -420,16 +376,6 @@ def test_opting_out_makes_gurt_forget(room: Room) -> None:
     assert "soup" not in room.ai.asked[0][1]
     page = room.run(room.memory.get_page(SERVER, 1))
     assert (page.memories, page.total, page.number, page.count) == ([], 0, 1, 1)
-
-
-def test_nothing_is_noted_about_a_chat_that_turned_serious(room: Room) -> None:
-    room.run(room.memory.note_visit(SERVER, CHANNEL, CHANNEL))
-    room.run(room.memory.note_visit(SERVER, 6, 6))
-    room.ai.answer = Answer(0, is_real=True)
-    room.say()
-    room.now += timedelta(minutes=10)
-
-    assert [visit.channel_id for visit in room.run(room.memory.list_due_visits())] == [6]
 
 
 def test_server_can_be_turned_off_and_on_keeping_its_settings(room: Room) -> None:

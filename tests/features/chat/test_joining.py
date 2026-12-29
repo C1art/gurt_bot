@@ -113,12 +113,6 @@ def test_dice_decide(room: Room) -> None:
     assert not room.joins()
 
 
-def test_self_harm_talk_is_never_joined(room: Room) -> None:
-    room.go_online()
-
-    assert not room.joins("gurt this queue makes me wanna kms?")
-
-
 def test_ten_minutes_pass_between_joining_in_a_channel(room: Room) -> None:
     room.go_online()
     room.reply(Cue.PING)
@@ -142,7 +136,6 @@ def test_gurt_keeps_talking_without_its_name(room: Room) -> None:
     # The break is only between conversations.
     assert room.joins("where did you go gurt?")
     assert not room.follows_up(to_other=True)
-    assert not room.follows_up("kms")
 
     room.now += timedelta(seconds=1)
     assert not room.follows_up()

@@ -30,7 +30,7 @@ def test_clearly_serious_messages_are_recognized(text: str) -> None:
         "",
     ],
 )
-def test_jokes_are_left_to_the_ai(text: str) -> None:
+def test_jokes_are_not_mistaken_for_serious_messages(text: str) -> None:
     assert not is_clearly_serious(text)
 
 

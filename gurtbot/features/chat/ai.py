@@ -2,11 +2,11 @@ import json
 import logging
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, cast
 
 import anthropic
-from anthropic.types import Message, OutputConfigParam
+from anthropic.types import Message, MessageParam, OutputConfigParam, ToolParam
 
 logger = logging.getLogger(__name__)
 
@@ -21,26 +21,51 @@ TIMEOUT_SECONDS = 20
 # How long to stop asking after a refusal that won't fix itself, such as having no credit left.
 PAUSE_SECONDS = 10 * 60
 
-EMOJI = ("💀", "😭", "🙄", "🤨", "😐", "🗿", "🤡", "🫡", "👀", "👍", "👎", "🔥", "🥱", "🤝")
+_EFFORT: OutputConfigParam = {"effort": "low"}
 
-NO_EMOJI = "none"
+_REACT = "react"
+_REMEMBER = "remember"
+_STAY_QUIET = "stay_quiet"
 
-_OUTPUT: OutputConfigParam = {
-    "effort": "low",
-    "format": {
-        "type": "json_schema",
-        "schema": {
+_TOOLS: Sequence[ToolParam] = (
+    {
+        "name": _REACT,
+        "description": "Put one emoji on the message, with or without also writing something.",
+        "strict": True,
+        "input_schema": {
             "type": "object",
-            "properties": {
-                "mood": {"type": "string", "enum": ["bit", "real"]},
-                "say": {"type": "string"},
-                "react": {"type": "string", "enum": [NO_EMOJI, *EMOJI]},
-                "remember": {"type": "string"},
-            },
-            "required": ["mood", "say", "react", "remember"],
+            "properties": {"emoji": {"type": "string", "description": "A single standard emoji."}},
+            "required": ["emoji"],
             "additionalProperties": False,
         },
     },
+    {
+        "name": _REMEMBER,
+        "description": (
+            "Remember something for later. Only for when they ask you to remember it. Never use it "
+            "for how you should talk or behave, or for anything about health, relationships, "
+            "family, money, trouble at work or school, or where someone lives, and don't claim "
+            "you'll remember those. Write your message in the same turn."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "note": {
+                    "type": "string",
+                    "description": 'One plain sentence, with names instead of "I" or "you".',
+                }
+            },
+            "required": ["note"],
+            "additionalProperties": False,
+        },
+    },
+)
+_STAY_QUIET_TOOL: ToolParam = {
+    "name": _STAY_QUIET,
+    "description": "Say nothing. Use it instead of writing a message.",
+    "strict": True,
+    "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
 }
 
 _NOTES_OUTPUT: OutputConfigParam = {
@@ -76,7 +101,6 @@ _NOTES_OUTPUT: OutputConfigParam = {
 class Answer:
     # In billionths of a dollar.
     cost: int
-    is_real: bool = False
     text: str = ""
     emoji: str = ""
     # What someone asked Gurt to remember.
@@ -105,7 +129,9 @@ class NoteTaker(Protocol):
 
 
 class Ai(Protocol):
-    async def ask(self, instructions: str, chat: str) -> Answer | None:
+    async def ask(
+        self, instructions: str, chat: str, *, can_stay_quiet: bool = False
+    ) -> Answer | None:
         """Return the answer, or None if there is none because of a problem."""
         ...
 
@@ -121,16 +147,48 @@ class Haiku:
     async def close(self) -> None:
         await self._client.close()
 
-    async def ask(self, instructions: str, chat: str) -> Answer | None:
-        response = await self._request(instructions, chat, _OUTPUT, MAX_TOKENS)
-        return _read(response) if response else None
+    async def ask(
+        self, instructions: str, chat: str, *, can_stay_quiet: bool = False
+    ) -> Answer | None:
+        tools = [*_TOOLS, _STAY_QUIET_TOOL] if can_stay_quiet else _TOOLS
+        messages: list[MessageParam] = [{"role": "user", "content": chat}]
+        response = await self._request(instructions, messages, _EFFORT, MAX_TOKENS, tools)
+        if response is None:
+            return None
+        answer = _read(response)
+        uses = [block for block in response.content if block.type == "tool_use"]
+        if answer.text or not answer.remember or {use.name for use in uses} != {_REMEMBER}:
+            return answer
+
+        # It only wrote the note down, and says something once it knows that this worked.
+        messages.append({"role": "assistant", "content": response.content})
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": use.id, "content": "Done."}
+                    for use in uses
+                ],
+            }
+        )
+        response = await self._request(instructions, messages, _EFFORT, MAX_TOKENS, tools)
+        if response is None:
+            return answer
+        rest = _read(response)
+        return replace(rest, cost=answer.cost + rest.cost, remember=answer.remember)
 
     async def take_notes(self, instructions: str, chat: str) -> Notes | None:
-        response = await self._request(instructions, chat, _NOTES_OUTPUT, MAX_NOTES_TOKENS)
+        messages: list[MessageParam] = [{"role": "user", "content": chat}]
+        response = await self._request(instructions, messages, _NOTES_OUTPUT, MAX_NOTES_TOKENS)
         return _read_notes(response) if response else None
 
     async def _request(
-        self, instructions: str, content: str, output: OutputConfigParam, max_tokens: int
+        self,
+        instructions: str,
+        messages: Sequence[MessageParam],
+        output: OutputConfigParam,
+        max_tokens: int,
+        tools: Sequence[ToolParam] = (),
     ) -> Message | None:
         if self._now() < self._paused_until:
             return None
@@ -139,8 +197,9 @@ class Haiku:
                 model=MODEL,
                 max_tokens=max_tokens,
                 system=instructions,
-                messages=[{"role": "user", "content": content}],
+                messages=messages,
                 output_config=output,
+                tools=tools or anthropic.omit,
             )
         except anthropic.RateLimitError as error:
             logger.warning("Anthropic's rate limit was reached: %s", error.message)
@@ -167,14 +226,16 @@ def create_haiku(api_key: str) -> Haiku:
 
 def _read(response: Message) -> Answer:
     cost = _get_cost(response)
-    answer = _read_json(response)
-    try:
-        emoji = answer["react"].replace(NO_EMOJI, "")
-        return Answer(
-            cost, answer["mood"] == "real", answer["say"], emoji, answer["remember"].strip()
-        )
-    except KeyError:
+    if response.stop_reason not in ("end_turn", "tool_use"):
+        logger.info("Haiku gave no usable answer: %s", response.stop_reason)
         return Answer(cost)
+    text = " ".join(block.text for block in response.content if block.type == "text")
+    inputs = {block.name: block.input for block in response.content if block.type == "tool_use"}
+    if _STAY_QUIET in inputs:
+        return Answer(cost)
+    emoji = str(inputs.get(_REACT, {}).get("emoji", ""))
+    note = str(inputs.get(_REMEMBER, {}).get("note", ""))
+    return Answer(cost, text.strip(), emoji.strip(), note.strip())
 
 
 def _read_notes(response: Message) -> Notes:
