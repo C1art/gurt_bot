@@ -37,7 +37,6 @@ def test_each_feature_has_a_page_followed_by_its_admin_page(bot: GurtBot) -> Non
 
     titles = list(found)
     assert titles[0] == "General"
-    assert {"Gurt", "Gurt (admins)"} <= set(titles)
     assert titles.index("Quotes (admins)") == titles.index("Quotes") + 1
     assert "`/ping`\n-# Check that the bot is responding" in found["General"]
     assert "`/quote top`\n-# Show who gets quoted the most" in found["Quotes"]

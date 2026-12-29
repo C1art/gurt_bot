@@ -1,3 +1,5 @@
+"""Not used anymore, but releases up to 0.2.1 still need these tables."""
+
 from datetime import datetime
 
 from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, Index, true
@@ -22,7 +24,6 @@ class ChatChannel(Base):
     # Someone asked for silence.
     quiet_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     quieted_by: Mapped[int | None] = mapped_column(BigInteger)
-    # Not used anymore, but releases up to 0.2.1 still need the column.
     serious_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
