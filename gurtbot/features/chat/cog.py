@@ -1,11 +1,11 @@
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable
 
 import discord
 from discord.ext import commands
 
 from gurtbot.core.bot import GurtBot
-from gurtbot.features.chat.ai import Haiku
+from gurtbot.features.chat.service import ChatMessage, ChatService
 
 logger = logging.getLogger(__name__)
 
@@ -19,16 +19,19 @@ HISTORY_LENGTH = 20
 class Chat(commands.Cog):
     """Sends a message that mentions the bot to the AI, with the chat before it, and replies."""
 
-    def __init__(self, bot: GurtBot, haiku: Haiku) -> None:
+    def __init__(
+        self, bot: GurtBot, service: ChatService, on_unload: Callable[[], Awaitable[None]]
+    ) -> None:
         self._bot = bot
-        self._haiku = haiku
+        self._service = service
+        self._on_unload = on_unload
 
     async def cog_load(self) -> None:
         self._bot.reply_checks.append(self.allows_automatic_reply)
 
     async def cog_unload(self) -> None:
         self._bot.reply_checks.remove(self.allows_automatic_reply)
-        await self._haiku.close()
+        await self._on_unload()
 
     async def allows_automatic_reply(self, message: discord.Message) -> bool:
         # A mention gets an answer already, so it doesn't need a second one.
@@ -42,8 +45,14 @@ class Chat(commands.Cog):
         try:
             async with message.channel.typing():
                 history = message.channel.history(limit=HISTORY_LENGTH, before=message)
-                newest_first = [found async for found in history]
-                reply = await self._haiku.ask(build_prompt(newest_first[::-1], message))
+                newest_first = [
+                    _read(found)
+                    async for found in history
+                    # Others are notices from Discord, such as someone joining, or have no text.
+                    if found.type in (discord.MessageType.default, discord.MessageType.reply)
+                    and found.content
+                ]
+                reply = await self._service.respond(newest_first[::-1], _read(message))
             if reply is None:
                 await message.add_reaction(FAILED)
                 return
@@ -64,24 +73,12 @@ class Chat(commands.Cog):
         return self._bot.user is not None and self._bot.user.id in message.raw_mentions
 
 
-def build_prompt(history: Sequence[discord.Message], message: discord.Message) -> str:
-    """Return the message to answer below the chat before it, oldest first."""
-    lines = [
-        _format(found)
-        for found in history
-        # Others are notices from Discord, such as someone joining, or have no text.
-        if found.type in (discord.MessageType.default, discord.MessageType.reply) and found.content
-    ]
-    chat = ["The chat so far:", *lines, ""] if lines else []
-    return "\n".join([*chat, "Reply to this message:", _format(message)])
-
-
-def _format(message: discord.Message) -> str:
-    text, name = message.clean_content, message.author.display_name
+def _read(message: discord.Message) -> ChatMessage:
+    text, name, is_gurt = message.clean_content, message.author.display_name, False
     if message.guild:
         me = message.guild.me
         # The bot's name on Discord can be anything, and the AI took parts of it for a person.
         text = text.replace(f"@{me.display_name}", "@Gurt")
-        name = "Gurt" if message.author.id == me.id else name
+        is_gurt = message.author.id == me.id
     # On one line, so nobody can fake messages from other people.
-    return " ".join(f"{name}: {text}".split())
+    return ChatMessage("Gurt" if is_gurt else name, " ".join(text.split()), is_gurt)

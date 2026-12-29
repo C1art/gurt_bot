@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+from typing import Protocol
 
 import anthropic
 
@@ -12,6 +13,12 @@ MAX_TOKENS = 4096
 TIMEOUT_SECONDS = 20
 
 
+class Ai(Protocol):
+    async def ask(self, prompt: str) -> str | None:
+        """Return the reply, or None if there is none because of a problem."""
+        ...
+
+
 class Haiku:
     def __init__(self, client: anthropic.AsyncAnthropic) -> None:
         self._client = client
@@ -20,7 +27,6 @@ class Haiku:
         await self._client.close()
 
     async def ask(self, prompt: str) -> str | None:
-        """Return the reply, or None if there is none because of a problem."""
         try:
             response = await self._client.messages.create(
                 model=MODEL,

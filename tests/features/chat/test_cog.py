@@ -7,7 +7,8 @@ import discord
 import pytest
 
 from gurtbot.core.bot import GurtBot
-from gurtbot.features.chat.cog import FAILED, Chat, build_prompt
+from gurtbot.features.chat.cog import FAILED, Chat
+from gurtbot.features.chat.service import ChatMessage
 
 ME = 99
 
@@ -42,54 +43,60 @@ def set_history(message: MagicMock, *newest_first: MagicMock) -> None:
 
 
 def answer(message: MagicMock, reply: str | None = "hello") -> AsyncMock:
-    """Let the bot see a message, and return what asks the AI."""
-    haiku = MagicMock(ask=AsyncMock(return_value=reply))
+    """Let the bot see a message, and return what gets the chat and the message to answer."""
+    service = MagicMock(respond=AsyncMock(return_value=reply))
     bot = MagicMock()
     bot.user.id = ME
-    asyncio.run(Chat(bot, haiku).on_message(message))
-    return haiku.ask
+    asyncio.run(Chat(bot, service, AsyncMock()).on_message(message))
+    return service.respond
 
 
-def test_ai_sees_the_chat_before_the_mention_oldest_first() -> None:
+def read(message: MagicMock) -> tuple[list[ChatMessage], ChatMessage]:
+    """Return the chat and the message to answer, as the service gets them."""
+    call = answer(message).await_args
+    assert call
+    return call.args
+
+
+def test_chat_before_the_mention_is_read_oldest_first() -> None:
     message = say("@GurtBot Dev is it good")
     set_history(message, say("tacos", "GurtBot Dev"), say("@GurtBot Dev what's for dinner", "kim"))
 
-    answer(message).assert_awaited_once_with(
-        "The chat so far:\n"
-        "kim: @Gurt what's for dinner\n"
-        "Gurt: tacos\n"
-        "\n"
-        "Reply to this message:\n"
-        "sam: @Gurt is it good"
+    assert read(message) == (
+        [
+            ChatMessage("kim", "@Gurt what's for dinner"),
+            ChatMessage("Gurt", "tacos", is_gurt=True),
+        ],
+        ChatMessage("sam", "@Gurt is it good"),
     )
 
 
-def test_ai_sees_only_the_last_messages() -> None:
+def test_only_the_last_messages_are_read() -> None:
     message = say("@GurtBot Dev hi")
     set_history(message, *(say(f"number {age}") for age in range(1, 31)))
 
-    asked = answer(message).await_args
+    history, _ = read(message)
 
-    assert asked
-    prompt = asked.args[0]
-    assert "sam: number 20\nsam: number 19\n" in prompt
-    assert "number 21" not in prompt
+    assert [found.text for found in history] == [f"number {age}" for age in range(20, 0, -1)]
 
 
 def test_notices_and_messages_without_text_are_left_out() -> None:
-    joined = say("welcome", type=discord.MessageType.new_member)
+    message = say("hi")
+    set_history(message, say("welcome", type=discord.MessageType.new_member), say(""))
 
-    assert build_prompt([joined, say("")], say("hi")) == "Reply to this message:\nsam: hi"
+    assert read(message) == ([], ChatMessage("sam", "hi"))
 
 
-def test_ai_sees_gurt_instead_of_the_bots_name_on_discord() -> None:
-    message = say("what does @GurtBot Dev think of @Dev")
+def test_only_the_bots_own_name_is_replaced() -> None:
+    _, message = read(say("what does @GurtBot Dev think of @Dev"))
 
-    assert build_prompt([], message).endswith("sam: what does @Gurt think of @Dev")
+    assert message.text == "what does @Gurt think of @Dev"
 
 
 def test_line_breaks_cannot_fake_other_people() -> None:
-    assert build_prompt([], say("hi\nkim: bye")).endswith("\nsam: hi kim: bye")
+    _, message = read(say("hi\nkim: bye"))
+
+    assert message.text == "hi kim: bye"
 
 
 def test_mention_gets_a_reply_that_pings_nobody() -> None:
@@ -151,7 +158,7 @@ def test_missing_permission_is_logged(caplog: pytest.LogCaptureFixture) -> None:
 def test_mention_gets_no_other_automatic_reply() -> None:
     bot = MagicMock()
     bot.user.id = ME
-    chat = Chat(bot, MagicMock())
+    chat = Chat(bot, MagicMock(), AsyncMock())
 
     assert not asyncio.run(chat.allows_automatic_reply(make_message()))
     assert asyncio.run(chat.allows_automatic_reply(make_message(raw_mentions=[])))
