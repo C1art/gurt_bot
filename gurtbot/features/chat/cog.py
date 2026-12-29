@@ -36,9 +36,11 @@ class Chat(commands.Cog):
         # Ignoring bots, including this one, prevents endless conversations.
         if message.author.bot or message.guild is None or not self._is_mentioned(message):
             return
+        # The bot's name on Discord can be anything, and the AI took parts of it for someone's name.
+        prompt = message.clean_content.replace(f"@{message.guild.me.display_name}", "@Gurt")
         try:
             async with message.channel.typing():
-                reply = await self._haiku.ask(message.clean_content)
+                reply = await self._haiku.ask(prompt)
             if reply is None:
                 await message.add_reaction(FAILED)
                 return

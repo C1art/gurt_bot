@@ -14,9 +14,10 @@ ME = 99
 
 # Any: a message can be given any attribute.
 def make_message(**details: Any) -> MagicMock:
-    message = MagicMock(raw_mentions=[ME], clean_content="@Gurt hi")
+    message = MagicMock(raw_mentions=[ME], clean_content="@GurtBot Dev hi")
     message.author.bot = False
     message.guild.id = 10
+    message.guild.me.display_name = "GurtBot Dev"
     message.channel.id = 5
     message.reply = AsyncMock()
     message.add_reaction = AsyncMock()
@@ -31,6 +32,12 @@ def answer(message: MagicMock, reply: str | None = "hello") -> AsyncMock:
     bot.user.id = ME
     asyncio.run(Chat(bot, haiku).on_message(message))
     return haiku.ask
+
+
+def test_ai_sees_gurt_instead_of_the_bots_name_on_discord() -> None:
+    message = make_message(clean_content="what does @GurtBot Dev think of @Dev")
+
+    answer(message).assert_awaited_once_with("what does @Gurt think of @Dev")
 
 
 def test_mention_gets_a_reply_that_pings_nobody() -> None:
