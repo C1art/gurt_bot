@@ -9,12 +9,16 @@ from gurtbot.features.chat.repetition import find_repeats
 
 logger = logging.getLogger(__name__)
 
+# How much the chat shows of a message that someone replied to.
+MAX_QUOTE_LENGTH = 100
+
 
 @dataclass(frozen=True)
 class ChatMessage:
     name: str
     text: str
     is_gurt: bool = False
+    replied_to: "ChatMessage | None" = None
 
 
 class ChatService:
@@ -50,12 +54,27 @@ def build_prompt(history: Sequence[ChatMessage], message: ChatMessage, now: date
     # Without the time, because the AI brought it up in most replies.
     parts = [f"Today is {now:%A, %B %d, %Y}, in case it comes up.", ""]
     if history:
-        parts += ["The chat so far:", *map(_format, history), ""]
-    return "\n".join([*parts, "Reply to this message:", _format(message)])
+        lines = [
+            _format(said, before, MAX_QUOTE_LENGTH)
+            for before, said in zip([None, *history], history, strict=False)
+        ]
+        parts += ["The chat so far:", *lines, ""]
+    # The whole quote, because it may be too old to be in the chat.
+    last = _format(message, history[-1] if history else None)
+    return "\n".join([*parts, "Reply to this message:", last])
 
 
-def _format(message: ChatMessage) -> str:
-    return f"{message.name}: {message.text}"
+def _format(message: ChatMessage, before: ChatMessage | None, max_quote: int | None = None) -> str:
+    quoted = message.replied_to
+    # A reply to the message right above it is clear without a quote.
+    if quoted is None or (before and (quoted.name, quoted.text) == (before.name, before.text)):
+        return f"{message.name}: {message.text}"
+    text = quoted.text
+    if max_quote is not None and len(text) > max_quote:
+        text = f"{text[:max_quote]}..."
+    # Without text, it was only an image, for example.
+    quote = f'{quoted.name}: "{text}"' if text else quoted.name
+    return f"{message.name} (replying to {quote}): {message.text}"
 
 
 def _describe_repeats(reply: str, repeats: Sequence[str]) -> str:
@@ -77,4 +96,4 @@ def _find_message(rewrite: str) -> str:
 
 def _leave_out_name(reply: str) -> str:
     # Sometimes the AI copies how the chat shows who said what.
-    return reply.strip().removeprefix("Gurt:").strip()
+    return re.sub(r"^Gurt(?: \(replying to .*?\))?:", "", reply.strip()).strip()

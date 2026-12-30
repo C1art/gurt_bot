@@ -15,7 +15,8 @@ ME = 99
 
 # Any: a message can be given any attribute.
 def make_message(**details: Any) -> MagicMock:
-    message = MagicMock(raw_mentions=[ME], type=discord.MessageType.default)
+    message = MagicMock(spec=discord.Message, raw_mentions=[ME], type=discord.MessageType.default)
+    message.reference = None
     message.author = MagicMock(id=2, bot=False, display_name="sam")
     message.guild.id = 10
     message.guild.me.id = ME
@@ -78,6 +79,30 @@ def test_only_the_last_messages_are_read() -> None:
     history, _ = read(message)
 
     assert [found.text for found in history] == [f"number {age}" for age in range(20, 0, -1)]
+
+
+def reply_to(replied_to: object, text: str, name: str = "sam") -> MagicMock:
+    reference = MagicMock(resolved=replied_to)
+    return say(text, name, type=discord.MessageType.reply, reference=reference)
+
+
+def test_replied_to_message_is_read_with_the_reply() -> None:
+    message = reply_to(say("sharks are older than trees", "kim"), "@GurtBot Dev is this true")
+    set_history(message, reply_to(say("@GurtBot Dev hi"), "sup", "GurtBot Dev"))
+
+    history, answered = read(message)
+
+    assert answered.text == "@Gurt is this true"
+    assert answered.replied_to == ChatMessage("kim", "sharks are older than trees")
+    hi = ChatMessage("sam", "@Gurt hi")
+    assert history == [ChatMessage("Gurt", "sup", is_gurt=True, replied_to=hi)]
+
+
+@pytest.mark.parametrize("replied_to", [None, MagicMock(spec=discord.DeletedReferencedMessage)])
+def test_reply_to_a_deleted_message_is_read_without_it(replied_to: object) -> None:
+    _, message = read(reply_to(replied_to, "is this true"))
+
+    assert message == ChatMessage("sam", "is this true")
 
 
 def test_notices_and_messages_without_text_are_left_out() -> None:

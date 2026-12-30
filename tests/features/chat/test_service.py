@@ -38,6 +38,39 @@ def test_ai_gets_the_date_and_the_chat() -> None:
     ]
 
 
+def test_ai_sees_which_messages_were_replied_to() -> None:
+    fact = ChatMessage("kim", "sharks are older than trees " + "really " * 20)
+    lunch = ChatMessage("sam", "lunch?")
+    history = [
+        fact,
+        lunch,
+        ChatMessage("Gurt", "no way", is_gurt=True, replied_to=fact),
+        ChatMessage("kim", "look it up", replied_to=ChatMessage("Gurt", "no way", is_gurt=True)),
+    ]
+    message = ChatMessage("sam", "@Gurt is this true", replied_to=fact)
+
+    _, [asked] = respond(history, "yeah", message=message)
+
+    assert asked.split("\n")[3:] == [
+        f"kim: {fact.text}",
+        "sam: lunch?",
+        f'Gurt (replying to kim: "{fact.text[:100]}..."): no way',
+        # Without a quote, because it replies to the message right above it.
+        "kim: look it up",
+        "",
+        "Reply to this message:",
+        f'sam (replying to kim: "{fact.text}"): @Gurt is this true',
+    ]
+
+
+def test_replied_to_message_without_text_is_shown_by_name() -> None:
+    image = ChatMessage("kim", "")
+
+    _, [asked] = respond([HI], "nice", message=ChatMessage("sam", "@Gurt look", replied_to=image))
+
+    assert asked.endswith("\nsam (replying to kim): @Gurt look")
+
+
 def test_message_without_a_chat_before_it() -> None:
     _, [asked] = respond([], "sup")
 
@@ -77,8 +110,9 @@ def test_thoughts_about_the_rewrite_are_not_shown(rewrite: str, expected: str) -
     assert reply == expected
 
 
-def test_own_name_is_left_out_of_the_reply() -> None:
-    reply, _ = respond([], "Gurt: 1789")
+@pytest.mark.parametrize("name", ["Gurt: ", 'Gurt (replying to sam: "when (roughly)"): '])
+def test_own_name_is_left_out_of_the_reply(name: str) -> None:
+    reply, _ = respond([], f"{name}1789")
 
     assert reply == "1789"
 

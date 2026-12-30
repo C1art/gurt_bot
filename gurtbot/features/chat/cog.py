@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 
 import discord
 from discord.ext import commands
@@ -74,6 +75,14 @@ class Chat(commands.Cog):
 
 
 def _read(message: discord.Message) -> ChatMessage:
+    replied_to = message.reference.resolved if message.reference else None
+    if message.type != discord.MessageType.reply or not isinstance(replied_to, discord.Message):
+        # Not a reply, or to a message that was deleted.
+        return _read_text(message)
+    return replace(_read_text(message), replied_to=_read_text(replied_to))
+
+
+def _read_text(message: discord.Message) -> ChatMessage:
     text, name, is_gurt = message.clean_content, message.author.display_name, False
     if message.guild:
         me = message.guild.me
