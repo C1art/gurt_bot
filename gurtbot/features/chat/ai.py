@@ -42,8 +42,6 @@ class Haiku:
             logger.error("Could not reach Anthropic: %r", error)
             return None
         text = "".join(block.text for block in response.content if block.type == "text").strip()
-        # Sometimes it copies how the chat shows who said what.
-        text = text.removeprefix("Gurt:").strip()
         if response.stop_reason != "end_turn" or not text:
             logger.error("Haiku gave no usable reply: %s", response.stop_reason)
             return None

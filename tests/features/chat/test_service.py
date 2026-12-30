@@ -27,7 +27,7 @@ def test_ai_gets_the_date_and_the_chat() -> None:
 
     assert reply == "yeah"
     assert asked == [
-        "It's Tuesday, December 29, 2026, 03:10 PM UTC.\n"
+        "Today is Tuesday, December 29, 2026, in case it comes up.\n"
         "\n"
         "The chat so far:\n"
         "kim: @Gurt dinner?\n"
@@ -41,11 +41,11 @@ def test_ai_gets_the_date_and_the_chat() -> None:
 def test_message_without_a_chat_before_it() -> None:
     _, [asked] = respond([], "sup")
 
-    assert asked.endswith("UTC.\n\nReply to this message:\nsam: hi")
+    assert asked.endswith("comes up.\n\nReply to this message:\nsam: hi")
 
 
 def test_repeated_reply_is_asked_for_again() -> None:
-    reply, asked = respond(LOLS, "lol sure", "sure")
+    reply, asked = respond(LOLS, "lol sure", "<message>sure</message>")
 
     assert reply == "sure"
     first, second = asked
@@ -55,10 +55,32 @@ def test_repeated_reply_is_asked_for_again() -> None:
 
 
 def test_ai_decides_once_whether_a_repeated_word_can_stay() -> None:
-    reply, asked = respond(LOLS, "lol sure", "lol fine")
+    reply, asked = respond(LOLS, "lol sure", "<message>lol fine</message>")
 
     assert reply == "lol fine"
     assert len(asked) == 2
+
+
+@pytest.mark.parametrize(
+    ("rewrite", "expected"),
+    [
+        ('Avoid "lol".\n\n<message>sure</message>', "sure"),
+        ("<message> lol sure </message> or <message>\nGurt: sure\n</message>", "sure"),
+        # Without a clear message, repeating a word is better than showing the thoughts.
+        ('Clart is repeating the line. Rewrite without "lol".\n\nsure', "lol sure"),
+        ("<message></message>", "lol sure"),
+    ],
+)
+def test_thoughts_about_the_rewrite_are_not_shown(rewrite: str, expected: str) -> None:
+    reply, _ = respond(LOLS, "lol sure", rewrite)
+
+    assert reply == expected
+
+
+def test_own_name_is_left_out_of_the_reply() -> None:
+    reply, _ = respond([], "Gurt: 1789")
+
+    assert reply == "1789"
 
 
 @pytest.mark.parametrize(
