@@ -24,8 +24,10 @@ class GurtTree(app_commands.CommandTree["GurtBot"]):
 class GurtBot(commands.Bot):
     def __init__(self) -> None:
         intents = discord.Intents.default()
-        # Must also be turned on in the developer portal, or Discord refuses the connection.
+        # Both must also be turned on in the developer portal, or Discord refuses the connection.
         intents.message_content = True
+        # Without this, old messages show people's account names instead of their server nicknames.
+        intents.members = True
         super().__init__(
             # A prefix is mandatory, even though on_message below disables text commands.
             command_prefix=commands.when_mentioned,

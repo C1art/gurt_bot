@@ -40,7 +40,7 @@ def test_rejected_token_exits_without_logging_it(
     assert "wrong-token" not in caplog.text
 
 
-def test_disabled_message_content_intent_exits_with_a_clear_message(
+def test_disabled_privileged_intent_exits_with_a_clear_message(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("DISCORD_TOKEN", "token")
@@ -49,4 +49,4 @@ def test_disabled_message_content_intent_exits_with_a_clear_message(
     )
 
     assert main() == 1
-    assert "Turn on Message Content Intent" in caplog.text
+    assert "Turn on Message Content Intent and Server Members Intent" in caplog.text

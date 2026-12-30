@@ -24,8 +24,9 @@ def main() -> int:
         return 1
     except discord.PrivilegedIntentsRequired:
         logger.error(
-            "Discord refused the connection. Turn on Message Content Intent on the Bot page of "
-            "your application at https://discord.com/developers/applications."
+            "Discord refused the connection. Turn on Message Content Intent and Server Members "
+            "Intent on the Bot page of your application at "
+            "https://discord.com/developers/applications."
         )
         return 1
     except Exception:
